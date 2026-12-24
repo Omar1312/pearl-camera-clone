@@ -1,0 +1,6 @@
+dist/
+app/PearlCameraCopy/build/
+app/PearlCameraCopy/dist/
+app/PearlCameraCopy/PearlCameraCopy.xcodeproj/
+*.xcuserstate
+.DS_Store

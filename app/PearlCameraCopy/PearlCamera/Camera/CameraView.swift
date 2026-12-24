@@ -1,0 +1,326 @@
+// Main camera screen: preview + coach banner + zoom/mode/shutter controls + overlays + settings sheet.
+import SwiftUI
+import CoreMotion
+import AVFoundation
+
+// MARK: - Small overlays
+
+struct GridOverlay: View {
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            Path { p in
+                for i in 1...2 {
+                    p.move(to: CGPoint(x: w * CGFloat(i) / 3, y: 0))
+                    p.addLine(to: CGPoint(x: w * CGFloat(i) / 3, y: h))
+                    p.move(to: CGPoint(x: 0, y: h * CGFloat(i) / 3))
+                    p.addLine(to: CGPoint(x: w, y: h * CGFloat(i) / 3))
+                }
+            }
+            .stroke(Color.white.opacity(0.35), lineWidth: 0.7)
+        }
+    }
+}
+
+final class MotionModel: ObservableObject {
+    @Published var roll: Double = 0
+    private let manager = CMMotionManager()
+
+    func start() {
+        guard manager.isDeviceMotionAvailable else { return }
+        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let m = motion else { return }
+            let g = m.gravity
+            self?.roll = atan2(g.x, -g.y)
+        }
+    }
+
+    func stop() { manager.stopDeviceMotionUpdates() }
+}
+
+struct LevelOverlay: View {
+    @StateObject private var motion = MotionModel()
+
+    var body: some View {
+        GeometryReader { geo in
+            let level = abs(motion.roll) < 0.03
+            ZStack {
+                Rectangle()
+                    .fill(level ? Color.green : Color.white.opacity(0.65))
+                    .frame(width: 140, height: 2)
+                    .rotationEffect(.radians(-motion.roll))
+                Rectangle()
+                    .fill(Color.white.opacity(0.5))
+                    .frame(width: 2, height: 12)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .onAppear { motion.start() }
+        .onDisappear { motion.stop() }
+    }
+}
+
+// MARK: - Camera screen
+
+struct CameraView: View {
+    @EnvironmentObject var store: ShotStore
+    @StateObject private var model = CameraViewModel()
+
+    @State private var grid = false
+    @State private var level = false
+    @State private var ringLight = false
+    @State private var showSettings = false
+    @State private var showLibrary = false
+    @State private var editingShot: Shot?
+
+    private var coach: CoachState { model.coachState }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            CameraPreview(session: model.session, coachState: model.coachState, ringLight: ringLight)
+                .ignoresSafeArea()
+
+            if grid { GridOverlay().ignoresSafeArea() }
+            if level { LevelOverlay().allowsHitTesting(false) }
+
+            if model.shutterFlash {
+                Color.white.ignoresSafeArea()
+            }
+
+            if let c = model.countdown {
+                Text("\(c)")
+                    .font(.system(size: 110, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(30)
+                    .background(.black.opacity(0.35), in: Circle())
+            }
+
+            VStack(spacing: 0) {
+                topBar
+                coachBanner
+                if let err = model.errorText {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundStyle(.white)
+                        .padding(8)
+                        .background(.red.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.horizontal, 24)
+                }
+                Spacer()
+                bottomBar
+            }
+        }
+        .statusBarHidden(true)
+        .onAppear {
+            model.store = store
+            model.start()
+        }
+        .onDisappear { model.stop() }
+        .sheet(isPresented: $showSettings) {
+            SettingsSheet(model: model, grid: $grid, level: $level)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showLibrary) {
+            LibraryView().environmentObject(store)
+        }
+        .fullScreenCover(item: $editingShot) { shot in
+            EditorView(shot: shot).environmentObject(store)
+        }
+    }
+
+    // MARK: Top bar
+
+    private var topBar: some View {
+        HStack(spacing: 16) {
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape.fill").font(.system(size: 18, weight: .semibold))
+            }
+            Button { showLibrary = true } label: {
+                Image(systemName: "photo.stack").font(.system(size: 18, weight: .semibold))
+            }
+            if model.hasFlash && model.position == .back {
+                Button { model.cycleFlash() } label: {
+                    Image(systemName: model.flashMode.systemImage)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(model.flashMode == .off ? .white : .yellow)
+                }
+            }
+            if model.position == .front {
+                Button { ringLight.toggle() } label: {
+                    Image(systemName: ringLight ? "sun.max.fill" : "sun.max")
+                        .font(.system(size: 18, weight: .semibold))
+                }
+            }
+            Spacer()
+            if model.proRawAvailable {
+                Button { model.proRaw.toggle() } label: {
+                    Text("RAW")
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(model.proRaw ? Color.white : Color.black.opacity(0.45), in: Capsule())
+                        .foregroundStyle(model.proRaw ? .black : .white)
+                }
+            }
+            Button { model.coachEnabled.toggle() } label: {
+                ZStack {
+                    Circle()
+                        .fill(model.coachEnabled ? Color.white : Color.black.opacity(0.45))
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(model.coachEnabled ? .black : .white)
+                }
+            }
+            .accessibilityLabel("Camera coach")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.top, 10)
+    }
+
+    // MARK: Coach banner
+
+    @ViewBuilder private var coachBanner: some View {
+        if model.coachEnabled || model.burstTotal > 0 {
+            VStack(spacing: 6) {
+                if model.burstTotal > 0 {
+                    Text("\(model.burstTaken) of \(model.burstTotal)")
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(.black.opacity(0.55), in: Capsule())
+                }
+                if model.coachEnabled && !coach.message.isEmpty {
+                    Text(coach.message)
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(coach.phase == .locked ? .green : .white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.black.opacity(0.55), in: Capsule())
+                }
+                if model.coachEnabled && coach.phase == .locked && !coach.tip.isEmpty {
+                    Text(coach.tip)
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 34)
+                }
+                if coach.phase == .locked && !coach.subjectName.isEmpty {
+                    Text(coach.subjectName)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(.green.opacity(0.75), in: Capsule())
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+
+    // MARK: Bottom controls
+
+    private var bottomBar: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 10) {
+                ForEach(model.zoomStops) { stop in
+                    Button { model.setZoom(stop.logical) } label: {
+                        let active = abs(model.currentZoom - stop.logical) < 0.01
+                        Text(stop.label)
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .frame(width: 44, height: 44)
+                            .background(active ? Color.white : Color.black.opacity(0.45), in: Circle())
+                            .foregroundStyle(active ? Color.black : Color.white)
+                    }
+                }
+            }
+
+            HStack(spacing: 28) {
+                ForEach(CaptureMode.allCases, id: \.self) { m in
+                    Button { model.mode = m } label: {
+                        Text(m.title)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(model.mode == m ? .yellow : .white.opacity(0.7))
+                    }
+                }
+            }
+
+            HStack {
+                Button { openLastShot() } label: {
+                    Group {
+                        if let first = store.shots.first, let thumb = store.thumbnail(for: first) {
+                            Image(uiImage: thumb).resizable().scaledToFill()
+                        } else {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.system(size: 20))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 54, height: 54)
+                    .background(Color.white.opacity(0.15))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                Spacer()
+                Button { model.shutterPressed() } label: {
+                    ZStack {
+                        Circle().stroke(Color.white, lineWidth: 4).frame(width: 78, height: 78)
+                        Circle().fill(model.burstRunning ? Color.red : Color.white)
+                            .frame(width: 64, height: 64)
+                            .scaleEffect(model.isCapturing ? 0.86 : 1)
+                    }
+                }
+                .disabled(model.countdown != nil)
+                Spacer()
+                Button { model.flip() } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.white)
+                        .frame(width: 54, height: 54)
+                }
+            }
+            .padding(.horizontal, 26)
+            .padding(.bottom, 16)
+        }
+    }
+
+    private func openLastShot() {
+        if let first = store.shots.first { editingShot = first }
+    }
+}
+
+// MARK: - Settings sheet
+
+struct SettingsSheet: View {
+    @ObservedObject var model: CameraViewModel
+    @Binding var grid: Bool
+    @Binding var level: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Camera") {
+                    Toggle("Grid", isOn: $grid)
+                    Toggle("Level", isOn: $level)
+                    Picker("Timer", selection: $model.timerSeconds) {
+                        Text("Off").tag(0)
+                        Text("3s").tag(3)
+                        Text("10s").tag(10)
+                    }
+                }
+                Section("Burst") {
+                    Stepper("Photos: \(model.burstCount)", value: $model.burstCount, in: 1...20)
+                    VStack(alignment: .leading) {
+                        Text("Interval: \(Int(model.burstInterval))s")
+                        Slider(value: $model.burstInterval, in: 1...10, step: 1)
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+        }
+    }
+}
