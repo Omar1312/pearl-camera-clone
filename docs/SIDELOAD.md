@@ -1,5 +1,7 @@
 # Sideload guide — get the clone onto your iPhone without the App Store
 
+> **Already built.** GitHub Actions run #51642008621 is green (macos-15, Xcode, unsigned). The IPA is on this PC at `dist\PearlCamera-unsigned.ipa` (275,188 bytes, SHA-256 `A565A8A4A4762C7B5E02CD7E6CCDB4D1238D11C40AF8DE91038F3C3E2ED81FB4`) and on GitHub: repo `Omar1312/pearl-camera-clone` → Actions → run → Artifacts → `PearlCamera-unsigned-ipa`. You can skip straight to **B** below. (Section A is kept for rebuilds.)
+
 You need: a Windows PC (this machine), your iPhone (iOS 18+), a USB cable, an Apple ID with 2-factor auth on.
 
 There are two halves: **(A) make the IPA** — free, in the cloud, no Mac — and **(B) sign + install it** with your own Apple ID.
