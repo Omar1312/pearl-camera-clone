@@ -109,7 +109,7 @@ final class CoachEngine {
         }
 
         // 5) Guidance
-        var guide: Guide = .none
+        var guide: CoachState.Guide = .none
         var parts: [String] = []
         if abs(dx) >= centerTol {
             if dx < 0 { guide = .left; parts.append("left") } else { guide = .right; parts.append("right") }

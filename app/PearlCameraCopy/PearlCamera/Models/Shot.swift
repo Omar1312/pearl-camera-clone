@@ -61,8 +61,8 @@ struct FilterPreset: Identifiable, Hashable {
         .init(id: "haze", name: "Haze", exposure: 0.13, contrast: 0.86, saturation: 0.90, warmth: -0.14, fade: 0.36, grain: 0.10, vignette: 0.00),
         .init(id: "rose", name: "Rose", exposure: 0.08, contrast: 1.00, saturation: 1.04, warmth: 0.26, fade: 0.12, grain: 0.16, vignette: 0.12),
         .init(id: "chrome", name: "Chrome", exposure: 0.00, contrast: 1.16, saturation: 1.18, warmth: -0.24, fade: 0.02, grain: 0.08, vignette: 0.16),
-        .init(id: "silver", name: "Silver", contrast: 1.10, grain: 0.24, vignette: 0.20, fade: 0.08, monochrome: true),
-        .init(id: "noir", name: "Noir", exposure: -0.10, contrast: 1.36, grain: 0.30, vignette: 0.36, fade: 0.02, monochrome: true),
+        .init(id: "silver", name: "Silver", contrast: 1.10, fade: 0.08, grain: 0.24, vignette: 0.20, monochrome: true),
+        .init(id: "noir", name: "Noir", exposure: -0.10, contrast: 1.36, fade: 0.02, grain: 0.30, vignette: 0.36, monochrome: true),
         .init(id: "peach", name: "Peach", exposure: 0.10, contrast: 0.98, saturation: 1.06, warmth: 0.40, fade: 0.14, grain: 0.12, vignette: 0.06),
         .init(id: "drift", name: "Drift", exposure: 0.02, contrast: 0.92, saturation: 0.78, warmth: -0.30, fade: 0.24, grain: 0.16, vignette: 0.08),
     ]

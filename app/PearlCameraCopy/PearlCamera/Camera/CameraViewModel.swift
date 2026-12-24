@@ -240,6 +240,8 @@ final class CameraViewModel: NSObject, ObservableObject {
 
     // MARK: Shutter / timer / burst
 
+    var burstRunning: Bool { burstTotal > 0 }
+
     func shutterPressed() {
         if burstTotal > 0 { cancelBurst(); return }
         if countdown != nil { cancelCountdown(); return }
