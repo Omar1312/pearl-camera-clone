@@ -2,6 +2,7 @@
 import SwiftUI
 import CoreMotion
 import AVFoundation
+import PearlCoachCore
 
 // MARK: - Small overlays
 
@@ -73,6 +74,7 @@ struct CameraView: View {
     @State private var showSettings = false
     @State private var showLibrary = false
     @State private var editingShot: Shot?
+    @State private var showDetail = false
 
     private var coach: CoachState { model.coachState }
 
@@ -185,7 +187,7 @@ struct CameraView: View {
 
     @ViewBuilder private var coachBanner: some View {
         if model.coachEnabled || model.burstTotal > 0 {
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 if model.burstTotal > 0 {
                     Text("\(model.burstTaken) of \(model.burstTotal)")
                         .font(.system(size: 13, weight: .bold, design: .rounded))
@@ -193,31 +195,124 @@ struct CameraView: View {
                         .padding(.horizontal, 12).padding(.vertical, 5)
                         .background(.black.opacity(0.55), in: Capsule())
                 }
-                if model.coachEnabled && !coach.message.isEmpty {
-                    Text(coach.message)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(coach.phase == .locked ? .green : .white)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(.black.opacity(0.55), in: Capsule())
-                }
-                if model.coachEnabled && coach.phase == .locked && !coach.tip.isEmpty {
-                    Text(coach.tip)
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, 34)
-                }
-                if coach.phase == .locked && !coach.subjectName.isEmpty {
-                    Text(coach.subjectName)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(.green.opacity(0.75), in: Capsule())
+                if model.coachEnabled {
+                    coachCard
                 }
             }
             .padding(.top, 8)
+        }
+    }
+
+    private var coachCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle().fill(stateColor).frame(width: 8, height: 8)
+                Text(coach.stateLabel.isEmpty ? "Analyzing scene" : coach.stateLabel)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(stateColor)
+                    .textCase(.uppercase)
+                if coach.phase != .analyzing && !coach.subjectName.isEmpty {
+                    Text("· \(coach.subjectName)")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if coach.isAnalyzingRemote {
+                    ProgressView().scaleEffect(0.6).tint(.white)
+                }
+            }
+            if !coach.sceneSummary.isEmpty {
+                Text(coach.sceneSummary)
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !coach.instructionTitle.isEmpty {
+                Text(coach.instructionTitle)
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Text(coach.instructionText)
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !coach.tip.isEmpty {
+                Text(coach.tip)
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let scores = coach.scores {
+                DisclosureGroup(isExpanded: $showDetail) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        scoreRow("Subject", scores.subject)
+                        scoreRow("Composition", scores.composition)
+                        scoreRow("Lighting", scores.lighting)
+                        scoreRow("Background", scores.background)
+                        scoreRow("Technical", scores.technicalQuality)
+                        scoreRow("Potential", scores.photographicPotential)
+                        Text(detailFootnote)
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .padding(.top, 2)
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text("Why this score")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .tint(.white.opacity(0.8))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.horizontal, 16)
+        .animation(.easeInOut(duration: 0.2), value: coach.phase)
+        .animation(.easeInOut(duration: 0.2), value: coach.instructionTitle)
+    }
+
+    private var stateColor: Color {
+        switch coach.phase {
+        case .ready: return .green
+        case .needsAdjustment, .notReady: return .yellow
+        case .uncertain: return .orange
+        default: return .white
+        }
+    }
+
+    private var detailFootnote: String {
+        var parts: [String] = []
+        parts.append("Confidence \(Int((coach.confidence * 100).rounded()))%")
+        switch coach.source {
+        case .remote: parts.append("AI visual analysis")
+        case .local: parts.append("On-device analysis")
+        case .none: break
+        }
+        if !coach.remoteNote.isEmpty { parts.append(coach.remoteNote) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func scoreRow(_ name: String, _ value: Int) -> some View {
+        HStack(spacing: 8) {
+            Text(name)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: 84, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.15))
+                    Capsule().fill(Color.white.opacity(0.85))
+                        .frame(width: geo.size.width * CGFloat(max(0, min(100, value))) / 100)
+                }
+            }
+            .frame(height: 5)
+            Text("\(value)")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: 26, alignment: .trailing)
         }
     }
 
@@ -225,6 +320,24 @@ struct CameraView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 14) {
+            if model.coachEnabled {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(PhotographyMode.allCases) { mode in
+                            Button { model.coachingMode = mode } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mode.symbol).font(.system(size: 11, weight: .semibold))
+                                    Text(mode.title).font(.system(size: 12, weight: .bold, design: .rounded))
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                                .background(model.coachingMode == mode ? Color.white : Color.black.opacity(0.45), in: Capsule())
+                                .foregroundStyle(model.coachingMode == mode ? Color.black : Color.white)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
             HStack(spacing: 10) {
                 ForEach(model.zoomStops) { stop in
                     Button { model.setZoom(stop.logical) } label: {
@@ -318,9 +431,31 @@ struct SettingsSheet: View {
                         Slider(value: $model.burstInterval, in: 1...10, step: 1)
                     }
                 }
+                Section("Camera Coach") {
+                    Picker("Photography mode", selection: $model.coachingMode) {
+                        ForEach(PhotographyMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Text(model.coachingMode.summary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Toggle("Remote AI analysis", isOn: $model.remoteConsent)
+                        .disabled(!model.remoteAvailable)
+                    Text(Self.remoteDisclosure(available: model.remoteAvailable))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+    }
+
+    static func remoteDisclosure(available: Bool) -> String {
+        if !available {
+            return "On-device coach is active. Remote visual analysis is not configured in this build (no backend URL set), so no images leave your phone."
+        }
+        return "When enabled, a resized JPEG of selected frames — never every frame — is sent over HTTPS to the analysis backend for scene understanding. The backend does not store images. You can turn this off at any time."
     }
 }

@@ -1,231 +1,297 @@
-// On-device coach: Apple Vision replaces Pearl's cloud (Claude) scan.
-// Same loop: find subject → propose frame box → guide direction → lock → tip.
+// On-device vision layer for the coach.
+// Apple Vision observations (faces, saliency, horizon, classification) + measured pixel metrics
+// → LocalSignals → LocalEvaluator → GuideTracker. Runs on the camera video queue; no network here.
 import Foundation
 import Vision
 import CoreImage
 import CoreVideo
+import ImageIO
+import PearlCoachCore
 
-struct CoachState: Equatable {
-    enum Phase: Equatable { case idle, scanning, guiding, locked }
-    enum Guide: Equatable { case none, left, right, up, down }
-
-    var phase: Phase = .idle
-    var subjectBox: CGRect = .zero      // normalized, origin bottom-left (Vision space)
-    var targetBox: CGRect = .zero       // normalized, origin bottom-left
-    var guide: Guide = .none
-    var closer: Bool = false
-    var subjectName: String = ""
-    var message: String = ""
-    var tip: String = ""
-
-    static let idle = CoachState()
+struct CoachFrameResult {
+    let signals: LocalSignals
+    let assessment: LocalAssessment
+    let guide: GuideOutput
+    let targetBox: NormRect
+    let signature: SceneSignature?
+    let sceneChanged: Bool
+    let jpeg: Data?
+    let jpegWidth: Int
+    let jpegHeight: Int
 }
 
 final class CoachEngine {
-    private let context = CIContext()
-    private let centerTol: CGFloat = 0.075
-    private let unlockTol: CGFloat = 0.16
-    private let lockFrames = 4
-    private let minSizeRatio: CGFloat = 0.55
+    private let context = CIContext(options: [.useSoftwareRenderer: false])
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-    private var stableCount = 0
-    private var locked = false
-    private var lastClassify: CFAbsoluteTime = 0
-    private var lastClassifyName = ""
+    private var previousFrame: RGBABuffer?
+    private var lastSignature: SceneSignature?
+    private var stabilityMeter = StabilityMeter()
+    private var tracker = GuideTracker()
+    private var frameIndex = 0
+    private var stableSubjectFrames = 0
+    private var lastSubjectMid: (Double, Double)?
+    private var lastSubjectPresent = false
+
+    private var cachedSalientBoxes: [NormRect] = []
+    private var cachedFaceCount = 0
+    private var cachedFaceRoll: Double?
+    private var cachedHorizon: Double?
+    private var cachedLabels: [String] = []
+    private var cachedTypeGuess: SubjectType = .other
+    private var lastClassifyTime: CFAbsoluteTime = -10
+    private var lastSaliencyTime: CFAbsoluteTime = -10
+    private var lastHorizonTime: CFAbsoluteTime = -10
 
     func reset() {
-        stableCount = 0
-        locked = false
-        lastClassifyName = ""
+        previousFrame = nil
+        lastSignature = nil
+        stabilityMeter.reset()
+        tracker.reset()
+        frameIndex = 0
+        stableSubjectFrames = 0
+        lastSubjectMid = nil
+        lastSubjectPresent = false
+        cachedSalientBoxes = []
+        cachedFaceCount = 0
+        cachedFaceRoll = nil
+        cachedHorizon = nil
+        cachedLabels = []
+        cachedTypeGuess = .other
+        lastClassifyTime = -10
+        lastSaliencyTime = -10
+        lastHorizonTime = -10
     }
 
-    // MARK: Analyze one video frame
+    func process(pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, front: Bool,
+                 mode: PhotographyMode, wantsRemoteImage: Bool) -> CoachFrameResult {
+        let now = CFAbsoluteTimeGetCurrent()
+        frameIndex += 1
 
-    func analyze(pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) -> CoachState {
+        let oriented = Self.orientedNormalized(CIImage(cvPixelBuffer: pixelBuffer), orientation: orientation)
+        let extent = oriented.extent
+        let uprightW = max(1, extent.width)
+        let uprightH = max(1, extent.height)
+        let aspect = Double(uprightW / uprightH)
+
+        // Small upright RGBA copy (≤128 px on the long edge) for exposure/sharpness/motion math.
+        let small = Self.downscale(oriented, maxDimension: 128)
+        let buffer: RGBABuffer? = Self.renderRGBA(small, context: context, colorSpace: colorSpace)
+
+        // MARK: Vision requests (cheap ones every frame, expensive ones throttled)
+
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:])
+
         let facesReq = VNDetectFaceRectanglesRequest()
-        let attentionReq = VNGenerateAttentionBasedSaliencyImageRequest()
-        let objectReq = VNGenerateObjectnessBasedSaliencyImageRequest()
         try? handler.perform([facesReq])
-        try? handler.perform([attentionReq])
-        try? handler.perform([objectReq])
-
-        // Upright frame size (what the user sees)
-        let bw = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
-        let bh = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
-        let upright: CGSize
-        switch orientation {
-        case .left, .right, .leftMirrored, .rightMirrored: upright = CGSize(width: bh, height: bw)
-        default: upright = CGSize(width: bw, height: bh)
+        let faces = facesReq.results ?? []
+        cachedFaceCount = faces.count
+        let bestFace = faces.max {
+            ($0.boundingBox.width * $0.boundingBox.height) < ($1.boundingBox.width * $1.boundingBox.height)
         }
-
-        // 1) Pick the subject: biggest face → attention salient → objectness salient
-        var subject: CGRect?
-        var name = "subject"
-
-        if let faces = facesReq.results, !faces.isEmpty {
-            if let best = faces.max(by: { area($0.boundingBox) < area($1.boundingBox) }) {
-                subject = best.boundingBox
-                name = "person"
-            }
-        }
-        if subject == nil, let objs = attentionReq.results?.first?.salientObjects,
-           let best = objs.max(by: { area($0.boundingBox) < area($1.boundingBox) }) {
-            subject = best.boundingBox
-        }
-        if subject == nil, let objs = objectReq.results?.first?.salientObjects,
-           let best = objs.max(by: { area($0.boundingBox) < area($1.boundingBox) }) {
-            subject = best.boundingBox
-        }
-
-        guard let subjectBox = subject, subjectBox.width > 0.02, subjectBox.height > 0.02 else {
-            return CoachState(phase: .scanning, message: "Scanning…")
-        }
-
-        // 2) Target box: centered, physically square, ~62% of frame height
-        let target = targetRect(upright: upright)
-
-        // 3) Offsets (Vision y-up). Positive dx = subject right of target → move phone right.
-        let dx = subjectBox.midX - target.midX
-        let dy = subjectBox.midY - target.midY
-        let centered = abs(dx) < centerTol && abs(dy) < centerTol
-        let sizeRatio = max(subjectBox.width / max(target.width, 0.0001),
-                            subjectBox.height / max(target.height, 0.0001))
-        let inPlace = centered && sizeRatio >= minSizeRatio
-
-        // 4) Lock state machine
-        if !locked {
-            if inPlace {
-                stableCount += 1
-                if stableCount >= lockFrames { locked = true }
-            } else {
-                stableCount = 0
-            }
+        if let bestFace {
+            cachedFaceRoll = abs(Double(bestFace.roll?.doubleValue ?? 0)) * 180.0 / .pi
         } else {
-            if abs(dx) > unlockTol || abs(dy) > unlockTol || sizeRatio < 0.3 {
-                locked = false
-                stableCount = 0
-            }
+            cachedFaceRoll = nil
         }
 
-        // 5) Guidance
-        var guide: CoachState.Guide = .none
-        var parts: [String] = []
-        if abs(dx) >= centerTol {
-            if dx < 0 { guide = .left; parts.append("left") } else { guide = .right; parts.append("right") }
+        if now - lastSaliencyTime >= 0.45 {
+            lastSaliencyTime = now
+            let attention = VNGenerateAttentionBasedSaliencyImageRequest()
+            let objectness = VNGenerateObjectnessBasedSaliencyImageRequest()
+            try? handler.perform([attention, objectness])
+            var boxes: [NormRect] = []
+            if let obs = attention.results?.first, let objs = obs.salientObjects {
+                boxes.append(contentsOf: objs.map { NormRect.from($0.boundingBox).clamped() })
+            }
+            if let obs = objectness.results?.first, let objs = obs.salientObjects {
+                for o in objs {
+                    let b = NormRect.from(o.boundingBox).clamped()
+                    if !boxes.contains(where: { $0.iou(b) > 0.5 }) { boxes.append(b) }
+                }
+            }
+            cachedSalientBoxes = boxes
         }
-        if abs(dy) >= centerTol {
-            if dy < 0 {
-                if guide == .none { guide = .down }
-                parts.append("down")
+
+        if now - lastHorizonTime >= 0.5 {
+            lastHorizonTime = now
+            let horizonReq = VNDetectHorizonRequest()
+            try? handler.perform([horizonReq])
+            if let obs = horizonReq.results?.first {
+                cachedHorizon = Double(obs.angle) * 180.0 / .pi
             } else {
-                if guide == .none { guide = .up }
-                parts.append("up")
+                cachedHorizon = nil
             }
         }
-        let closer = sizeRatio < minSizeRatio
 
-        // 6) Name the subject on lock (classifier on a throttle — it is the expensive request)
-        if locked && CFAbsoluteTimeGetCurrent() - lastClassify > 1.2 {
-            lastClassify = CFAbsoluteTimeGetCurrent()
-            let classifyReq = VNClassifyImageRequest()
-            try? handler.perform([classifyReq])
-            if let top = classifyReq.results?.first, top.confidence >= 0.35 {
-                lastClassifyName = top.identifier.replacingOccurrences(of: "_", with: " ")
-            }
+        if now - lastClassifyTime >= 1.2 {
+            lastClassifyTime = now
+            let classify = VNClassifyImageRequest()
+            try? handler.perform([classify])
+            let top = (classify.results ?? []).filter { $0.confidence >= 0.25 }.prefix(5)
+            cachedLabels = top.map { $0.identifier.replacingOccurrences(of: "_", with: " ") }
+            cachedTypeGuess = SubjectTypeGuesser.guess(labels: cachedLabels)
         }
-        if locked && !lastClassifyName.isEmpty { name = lastClassifyName }
 
-        // 7) Message + tip
-        var state = CoachState()
-        state.subjectBox = subjectBox
-        state.targetBox = target
-        state.guide = guide
-        state.closer = closer
-        state.subjectName = locked ? name : ""
+        // MARK: Subject selection: biggest face → attention saliency → objectness saliency
 
-        if locked {
-            state.phase = .locked
-            state.message = "Shot is right — hold still"
-            state.tip = makeTip(pixelBuffer: pixelBuffer, orientation: orientation, subject: subjectBox, upright: upright)
+        var subjectBox: NormRect?
+        var source: SubjectSource = .none
+        var confidence = 0.0
+        var typeHint: SubjectType = cachedTypeGuess == .other ? .object : cachedTypeGuess
+        var name = ""
+
+        if let face = bestFace {
+            subjectBox = NormRect.from(face.boundingBox).clamped()
+            source = .face
+            confidence = max(0.78, Double(face.confidence))
+            typeHint = .person
+            name = "person"
+        } else if let best = cachedSalientBoxes.max(by: { $0.area < $1.area }), best.area > 0.008 {
+            subjectBox = best
+            source = .saliency
+            confidence = 0.55
+            typeHint = cachedTypeGuess == .other ? .object : cachedTypeGuess
+            name = cachedLabels.first ?? "subject"
+        }
+        let hasSubject = subjectBox != nil
+
+        // MARK: Temporal tracking + scene signature + metrics
+
+        var subjectJump = false
+        if let box = subjectBox {
+            if lastSubjectPresent, let prev = lastSubjectMid {
+                let jump = hypot(box.midX - prev.0, box.midY - prev.1)
+                if jump > 0.18 {
+                    subjectJump = true
+                    stableSubjectFrames = 1
+                } else if jump <= 0.06 {
+                    stableSubjectFrames += 1
+                } else {
+                    stableSubjectFrames = 1
+                }
+            } else {
+                stableSubjectFrames = 1
+            }
+            lastSubjectMid = (box.midX, box.midY)
+            lastSubjectPresent = true
         } else {
-            state.phase = .guiding
-            if parts.isEmpty {
-                state.message = closer ? "Step closer" : "Almost…"
+            stableSubjectFrames = 0
+            lastSubjectMid = nil
+            lastSubjectPresent = false
+        }
+
+        var metrics: FrameMetrics?
+        var signature: SceneSignature?
+        var sceneChanged = false
+        if let buf = buffer {
+            metrics = FrameAnalyzer.analyze(current: buf, previous: previousFrame,
+                                            subjectBox: subjectBox, subjectPresent: hasSubject)
+            let sig = SceneSignature.make(from: buf, grid: 12)
+            if let last = lastSignature {
+                sceneChanged = sig.distance(to: last) >= 0.10 || subjectJump
             } else {
-                state.message = "Move phone " + parts.joined(separator: " & ")
+                sceneChanged = true
             }
-            if closer && !parts.isEmpty { state.message += " · closer" }
+            signature = sig
+            _ = stabilityMeter.update(frameDelta: metrics?.frameDelta ?? 0, sceneChanged: sceneChanged)
+            previousFrame = buf
+            lastSignature = sig
         }
-        return state
+
+        let mirrored = Self.isMirrored(orientation)
+        let signals = LocalSignals(
+            subjectBox: subjectBox,
+            subjectSource: source,
+            subjectTypeHint: typeHint,
+            subjectName: name,
+            subjectConfidence: confidence,
+            subjectStableFrames: stableSubjectFrames,
+            faceCount: cachedFaceCount,
+            faceRollDegrees: cachedFaceRoll,
+            salientBoxes: cachedSalientBoxes,
+            classifiedLabels: cachedLabels,
+            frame: metrics,
+            horizonDegrees: cachedHorizon,
+            motionStability: stabilityMeter.stability,
+            motionDelta: metrics?.frameDelta ?? 0,
+            isFrontCamera: front,
+            isMirrored: mirrored,
+            sceneChanged: sceneChanged
+        )
+
+        let assessment = LocalEvaluator.evaluate(signals, mode: mode)
+        let target = FramingTarget.targetBox(mode: mode, aspect: aspect)
+        let guide = tracker.update(subject: hasSubject ? subjectBox : nil, target: target,
+                                   stableFrames: stableSubjectFrames,
+                                   motionDelta: metrics?.frameDelta ?? 0,
+                                   subjectConfidence: confidence)
+
+        var jpeg: Data?
+        var jw = 0
+        var jh = 0
+        if wantsRemoteImage && sceneChanged, let encoded = remoteJPEG(oriented: oriented) {
+            jpeg = encoded.data
+            jw = encoded.width
+            jh = encoded.height
+        }
+
+        return CoachFrameResult(signals: signals, assessment: assessment, guide: guide, targetBox: target,
+                                signature: signature, sceneChanged: sceneChanged,
+                                jpeg: jpeg, jpegWidth: jw, jpegHeight: jh)
     }
 
-    // MARK: Helpers
+    // MARK: Image helpers
 
-    private func area(_ r: CGRect) -> CGFloat { r.width * r.height }
-
-    /// Centered, physically square target frame inside the upright image.
-    private func targetRect(upright: CGSize) -> CGRect {
-        let aspect = upright.width / max(upright.height, 1)   // portrait: < 1
-        let sidePx = min(0.62 * upright.height, 0.82 * upright.width)
-        let normW = sidePx / upright.width
-        let normH = sidePx / upright.height
-        let _ = aspect
-        return CGRect(x: 0.5 - normW / 2, y: 0.5 - normH / 2, width: normW, height: normH)
+    private static func isMirrored(_ o: CGImagePropertyOrientation) -> Bool {
+        switch o {
+        case .upMirrored, .downMirrored, .leftMirrored, .rightMirrored: return true
+        default: return false
+        }
     }
 
-    private func meanColor(_ image: CIImage) -> SIMD4<Float>? {
-        let f = CIFilter.areaAverage()
-        f.inputImage = image
-        f.extent = image.extent
-        guard let out = f.outputImage else { return nil }
-        var px = [UInt8](repeating: 0, count: 4)
-        px.withUnsafeMutableBytes { buf in
-            context.render(out, toBitmap: buf.baseAddress!, rowBytes: 4,
-                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        }
-        return SIMD4(Float(px[0]) / 255, Float(px[1]) / 255, Float(px[2]) / 255, Float(px[3]) / 255)
+    private static func orientedNormalized(_ image: CIImage, orientation: CGImagePropertyOrientation) -> CIImage {
+        let o = image.oriented(orientation)
+        let e = o.extent
+        if e.origin == .zero { return o }
+        return o.transformed(by: CGAffineTransform(translationX: -e.origin.x, y: -e.origin.y))
     }
 
-    private func luma(_ c: SIMD4<Float>) -> Float {
-        0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+    private static func downscale(_ image: CIImage, maxDimension: CGFloat) -> CIImage {
+        let e = image.extent
+        let maxDim = max(e.width, e.height)
+        guard maxDim > maxDimension, maxDim > 0 else { return image }
+        let scale = maxDimension / maxDim
+        return image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
     }
 
-    private func makeTip(pixelBuffer: CVPixelBuffer,
-                         orientation: CGImagePropertyOrientation,
-                         subject: CGRect,
-                         upright: CGSize) -> String {
-        let ci = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
-        guard let whole = meanColor(ci) else { return "Hold steady and take the shot." }
-        let wholeL = luma(whole)
+    private static func renderRGBA(_ image: CIImage, context: CIContext, colorSpace: CGColorSpace) -> RGBABuffer? {
+        let e = image.extent
+        let w = Int(e.width.rounded())
+        let h = Int(e.height.rounded())
+        guard w >= 2, h >= 2, w <= 512, h <= 512 else { return nil }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            context.render(image, toBitmap: base, rowBytes: w * 4,
+                           bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                           format: .RGBA8, colorSpace: colorSpace)
+        }
+        return RGBABuffer(width: w, height: h, pixels: px)
+    }
 
-        var subjectL: Float = wholeL
-        var bgL = wholeL
-        let W = ci.extent.width, H = ci.extent.height
-        let subjRect = CGRect(x: subject.minX * W, y: subject.minY * H,
-                              width: subject.width * W, height: subject.height * H).intersection(ci.extent)
-        if !subjRect.isEmpty, let sm = meanColor(ci.cropped(to: subjRect)) {
-            subjectL = luma(sm)
-            let sa = subjRect.width * subjRect.height
-            let total = ci.extent.width * ci.extent.height
-            let rest = max(total - sa, 1)
-            let restSum = wholeL * Float(total) - subjectL * Float(sa)
-            bgL = restSum / Float(rest)
+    /// Resized JPEG for remote analysis: ≤768 px long edge, quality 0.6. Never called for every frame.
+    private func remoteJPEG(oriented: CIImage) -> (data: Data, width: Int, height: Int)? {
+        let extent = oriented.extent
+        let maxDim = max(extent.width, extent.height)
+        guard maxDim > 0 else { return nil }
+        let scale = min(1.0, 768.0 / maxDim)
+        let scaled = oriented.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let qualityKey = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        let options: [CIImageRepresentationOption: Any] = [qualityKey: 0.6]
+        guard let data = context.jpegRepresentation(of: scaled, colorSpace: colorSpace, options: options) else {
+            return nil
         }
-
-        if bgL - subjectL > 0.28 && bgL > 0.5 {
-            return "Backlit — turn so the light falls on the subject."
-        }
-        if wholeL < 0.22 {
-            return "Low light — hold steady, or try the ring light on selfies."
-        }
-        if wholeL > 0.85 {
-            return "Bright light — watch the highlights."
-        }
-        if wholeL < 0.38 {
-            return "Soft light — nice for skin tones. Take the shot."
-        }
-        return "Good light — the moment is now. Take the shot."
+        return (data, Int(scaled.extent.width.rounded()), Int(scaled.extent.height.rounded()))
     }
 }

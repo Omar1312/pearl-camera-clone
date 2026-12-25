@@ -2,5 +2,16 @@ dist/
 app/PearlCameraCopy/build/
 app/PearlCameraCopy/dist/
 app/PearlCameraCopy/PearlCameraCopy.xcodeproj/
+app/PearlCameraCopy/Packages/PearlCoachCore/.build/
+app/PearlCameraCopy/Packages/PearlCoachCore/*.log
 *.xcuserstate
 .DS_Store
+
+# Python backend
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/.pytest_cache/
+backend/*.log
+backend/.env
+*.pyc

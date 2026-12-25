@@ -5,6 +5,7 @@ import AVFoundation
 import UIKit
 import Combine
 import ImageIO
+import PearlCoachCore
 
 enum CaptureMode: String, CaseIterable {
     case photo, burst
@@ -32,10 +33,20 @@ final class CameraViewModel: NSObject, ObservableObject {
     private var wideFactor: CGFloat = 1
     private var configured = false
 
-    private let coach = CoachEngine()
+    private var coachController: CoachController!
     private var lastCoachTime: CFAbsoluteTime = 0
-    private var lastCoachPhase: CoachState.Phase = .idle
+    private var lastCoachPhase: CoachPhase = .idle
     private var lastTip: String = ""
+
+    private struct CoachSettingsSnapshot {
+        var mode: PhotographyMode = .automatic
+        var remoteAllowed = false
+    }
+    private let settingsLock = NSLock()
+    private var coachSettings = CoachSettingsSnapshot()
+
+    static let modeKey = "pearl.coach.mode"
+    static let consentKey = "pearl.coach.remoteConsent"
 
     private var rawFlags: [Int64: Bool] = [:]
     private let rawFlagsLock = NSLock()
@@ -52,13 +63,29 @@ final class CameraViewModel: NSObject, ObservableObject {
     @Published var coachEnabled = false {
         didSet {
             if !coachEnabled {
-                coach.reset()
                 lastCoachPhase = .idle
                 DispatchQueue.main.async { self.coachState = .idle }
+                videoQueue.async { self.coachController.reset() }
             }
         }
     }
     @Published var coachState: CoachState = .idle
+    @Published var coachingMode: PhotographyMode = .automatic {
+        didSet {
+            guard oldValue != coachingMode else { return }
+            UserDefaults.standard.set(coachingMode.rawValue, forKey: Self.modeKey)
+            updateCoachSettings()
+        }
+    }
+    @Published var remoteConsent: Bool = false {
+        didSet {
+            guard oldValue != remoteConsent else { return }
+            UserDefaults.standard.set(remoteConsent, forKey: Self.consentKey)
+            updateCoachSettings()
+            videoQueue.async { self.coachController.remoteConsentChanged() }
+        }
+    }
+    @Published var remoteAvailable = false
     @Published var zoomStops: [ZoomStop] = [ZoomStop(logical: 1)]
     @Published var currentZoom: Double = 1
     @Published var position: AVCaptureDevice.Position = .back
@@ -99,23 +126,54 @@ final class CameraViewModel: NSObject, ObservableObject {
 
     // MARK: Lifecycle
 
+    override init() {
+        super.init()
+        coachController = CoachController(callbackQueue: videoQueue)
+        remoteAvailable = coachController.backendConfigured
+        if let raw = UserDefaults.standard.string(forKey: Self.modeKey),
+           let saved = PhotographyMode(rawValue: raw) {
+            coachingMode = saved
+        }
+        remoteConsent = UserDefaults.standard.bool(forKey: Self.consentKey)
+        updateCoachSettings()
+    }
+
+    private func updateCoachSettings() {
+        settingsLock.lock()
+        coachSettings = CoachSettingsSnapshot(mode: coachingMode, remoteAllowed: remoteConsent && remoteAvailable)
+        settingsLock.unlock()
+    }
+
+    private func currentCoachSettings() -> (PhotographyMode, Bool) {
+        settingsLock.lock()
+        defer { settingsLock.unlock() }
+        return (coachSettings.mode, coachSettings.remoteAllowed)
+    }
+
     func start() {
+        let state: CameraAuthorizationState
         switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
+        case .authorized: state = .authorized
+        case .notDetermined: state = .notDetermined
+        case .restricted: state = .restricted
+        default: state = .denied
+        }
+        switch CameraAccessPolicy.decision(for: state) {
+        case .start:
             sessionQueue.async {
                 self.configureIfNeeded()
                 if !self.session.isRunning { self.session.startRunning() }
             }
-        case .notDetermined:
+        case .requestPermission:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 if granted {
                     self?.start()
                 } else {
-                    DispatchQueue.main.async { self?.errorText = "Camera access was denied — enable it in iOS Settings." }
+                    DispatchQueue.main.async { self?.errorText = CameraAccessPolicy.deniedMessage }
                 }
             }
-        default:
-            DispatchQueue.main.async { self.errorText = "Camera access is off — enable it in iOS Settings → Privacy & Security → Camera." }
+        case .showMessage(let message):
+            DispatchQueue.main.async { self.errorText = message }
         }
     }
 
@@ -233,7 +291,7 @@ final class CameraViewModel: NSObject, ObservableObject {
             self.session.beginConfiguration()
             self.attach(device)
             self.session.commitConfiguration()
-            self.coach.reset()
+            self.videoQueue.async { self.coachController.reset() }
             self.refreshZoomUI()
         }
     }
@@ -408,15 +466,24 @@ extension CameraViewModel: AVCaptureVideoDataOutputSampleBufferDelegate {
 
         let front = currentDevice?.position == .front
         let orientation: CGImagePropertyOrientation = front ? .leftMirrored : .right
-        let state = coach.analyze(pixelBuffer: pb, orientation: orientation)
-        let newlyLocked = state.phase == .locked && lastCoachPhase != .locked
-        lastCoachPhase = state.phase
+        let (mode, remoteAllowed) = currentCoachSettings()
 
-        DispatchQueue.main.async {
-            self.coachState = state
-            if !state.tip.isEmpty { self.lastTip = state.tip }
+        coachController.process(pixelBuffer: pb, orientation: orientation, front: front,
+                                mode: mode, remoteAllowed: remoteAllowed) { [weak self] update in
+            guard let self else { return }
+            let state = update.state
+            if state.phase != self.lastCoachPhase {
+                self.lastCoachPhase = state.phase
+            }
+            DispatchQueue.main.async {
+                guard self.coachEnabled else { return }
+                self.coachState = state
+                if !state.tip.isEmpty { self.lastTip = state.tip }
+            }
+            if update.shouldAutoZoom {
+                self.bumpZoom(factor: 1.25)
+            }
         }
-        if newlyLocked { bumpZoom(factor: 1.3) }
     }
 }
 

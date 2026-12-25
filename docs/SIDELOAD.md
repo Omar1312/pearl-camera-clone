@@ -1,6 +1,6 @@
 # Sideload guide — get the clone onto your iPhone without the App Store
 
-> **Already built.** GitHub Actions run #51642008621 is green (macos-15, Xcode, unsigned). The IPA is on this PC at `dist\PearlCamera-unsigned.ipa` (275,188 bytes, SHA-256 `A565A8A4A4762C7B5E02CD7E6CCDB4D1238D11C40AF8DE91038F3C3E2ED81FB4`) and on GitHub: repo `Omar1312/pearl-camera-clone` → Actions → run → Artifacts → `PearlCamera-unsigned-ipa`. You can skip straight to **B** below. (Section A is kept for rebuilds.)
+> **Already built.** The repo `Omar1312/pearl-camera-clone` builds the unsigned IPA on GitHub Actions (macos-15, Xcode). The v1.0 build (run #51642008621) is on this PC at `dist\PearlCamera-unsigned.ipa` (275,188 bytes, SHA-256 `A565A8A4A4762C7B5E02CD7E6CCDB4D1238D11C40AF8DE91038F3C3E2ED81FB4`). The v2.0 build (coach upgrade) is produced by the same workflow after `core-tests` and `backend-tests` pass — download the latest green run's `PearlCamera-unsigned-ipa` artifact and replace `dist\PearlCamera-unsigned.ipa`. You can skip straight to **B** below. (Section A is kept for rebuilds.)
 
 You need: a Windows PC (this machine), your iPhone (iOS 18+), a USB cable, an Apple ID with 2-factor auth on.
 
@@ -18,8 +18,8 @@ There are two halves: **(A) make the IPA** — free, in the cloud, no Mac — an
    app/PearlCameraCopy/PearlCamera/...
    ```
    Easiest: GitHub Desktop → Add Local Repository → this folder → Publish. Or from this folder: `git init`, `git add .`, `git commit -m init`, `git branch -M main`, `git remote add origin https://github.com/<you>/<repo>.git`, `git push -u origin main`.
-3. The push starts **Actions → build-ipa** automatically (or click it → *Run workflow*). Wait for the green check (~5–8 min).
-4. Open the run → scroll to **Artifacts** → download **PearlCamera-unsigned-ipa** (a zip) → unzip → you have `PearlCamera-unsigned.ipa`. (If the build fails, download the `build-log` artifact and read the first `error:` line.)
+3. The push starts **Actions → build-ipa** automatically (or click it → *Run workflow*). It runs three jobs: `core-tests` (`swift test` in `Packages/PearlCoachCore`), `backend-tests` (`pytest` in `backend/`), then `build` (XcodeGen + `xcodebuild` unsigned + IPA). Wait for the green check (~10–15 min).
+4. Open the run → scroll to **Artifacts** → download **PearlCamera-unsigned-ipa** (a zip) → unzip → you have `PearlCamera-unsigned.ipa`. (If a test or build fails, download `swift-test-log`, `build-log`, or read the failed job's log.)
 
 > No Mac needed. If you do have a Mac with Xcode: `brew install xcodegen && cd app/PearlCameraCopy && xcodegen generate && open PearlCameraCopy.xcodeproj`, pick your iPhone, set your Team in Signing & Capabilities, Run. That installs directly.
 
@@ -66,11 +66,13 @@ There are two halves: **(A) make the IPA** — free, in the cloud, no Mac — an
 ## Smoke test after install
 
 1. App opens → camera view → allow Camera when prompted.
-2. Top-right **sparkles** toggles the coach. Point at any scene → after ~0.2 s a white dashed frame + arrow appear → move the phone until the frame turns green and says "Shot is right — hold still" → the lens zooms in 1.3× → a tip line appears.
-3. Shutter → white flash → bottom-left thumbnail fills in. Tap the thumbnail → editor.
-4. Editor: pick **Gold**, nudge Exposure, tap the wand (auto), pick **Instant** frame, type a caption, toggle **Date stamp** → Done. Tap the **square.and.arrow.down** button → Save to Photos.
-5. Top-left gear → Settings: grid/level/timer; Burst mode: switch PHOTO→BURST, set 5 shots / 2 s, press the shutter and let it run.
-6. Top-left **photo.stack** → Library: all shots, import via `+`, context-menu delete/save.
+2. Top-right **sparkles** toggles the coach. Point at a scene → after a moment the card shows a state ("Needs adjustment", "Ready to capture", "Not sure yet"…), a scene summary, one instruction and one tip. White dashed frame + arrows appear only when tracking is steady; move the phone until the frame turns green, arrows hide, the lens zooms in once (1.25×) and the card says "Hold still and capture".
+3. Try a deliberately bad shot: cover the light (underexposed → "Find more light"), shoot toward a window with a face in front (backlit → "Turn toward the light"), clutter the background ("Clean the background"), tilt the horizon in Landscape/Arch mode ("Level the horizon"), shake the phone ("Hold steady"). The coach must not say ready on these.
+4. Switch mode chips (Auto / Portrait / Street / Landscape / Arch / Food / Night / Pets) → advice and tip change. Tap "Why this score" → six scores, confidence, source.
+5. Shutter → white flash → bottom-left thumbnail fills in. Tap the thumbnail → editor.
+6. Editor: pick **Gold**, nudge Exposure, tap the wand (auto), pick **Instant** frame, type a caption, toggle **Date stamp** → Done. Tap the **square.and.arrow.down** button → Save to Photos.
+7. Top-left gear → Settings: grid/level/timer; Burst mode: switch PHOTO→BURST, set 5 shots / 2 s, press the shutter and let it run. "Remote AI analysis" is disabled when no backend URL is compiled in; with a backend it shows the disclosure and sends only selected frames (see `BACKEND.md`).
+8. Top-left **photo.stack** → Library: all shots, import via `+`, context-menu delete/save.
 
 ---
 

@@ -1,4 +1,4 @@
-# Pearl Camera: Camera Coach — evaluation + 1:1 clone (iOS)
+# Pearl Camera: Camera Coach — evaluation + clone (iOS)
 
 Working folder: `C:\Users\omarn\Downloads\projects\Pearl Camera reverse`
 
@@ -6,13 +6,48 @@ Working folder: `C:\Users\omarn\Downloads\projects\Pearl Camera reverse`
 
 | Path | What it is |
 |---|---|
-| `docs/EVALUATION.md` | How Pearl Camera (id6842379365) works, mechanism by mechanism, from the listing + site + privacy policy. What is replicated 1:1 and what is substituted. |
-| `docs/SIDELOAD.md` | Step-by-step: build the unsigned IPA (free, GitHub Actions — no Mac needed) and install on your iPhone **without the App Store** (Sideloadly / AltStore / TrollStore / paid account). |
-| `.github/workflows/build-ipa.yml` | CI: XcodeGen → `xcodebuild` (unsigned) → `PearlCamera-unsigned.ipa` artifact. |
-| `app/PearlCameraCopy/` | The app: SwiftUI + AVFoundation + Vision + Core Image, iOS 18+, ~1,500 LOC. |
+| `docs/EVALUATION.md` | How Pearl Camera (id6842379365) works, what is replicated, and the v2.0 coach audit + upgrade. |
+| `docs/ARCHITECTURE.md` | v2.0 hybrid coach: Vision + remote VLM pipeline, six dimensions, modes, decision/veto rules, guidance, privacy. |
+| `docs/BACKEND.md` | Optional FastAPI backend: run it, env vars, provider setup, API contract, error mapping, no-retention policy. |
+| `docs/TESTING.md` | Test suites (`swift test`, `pytest`), 12 scenarios + mode tests, manual smoke list, what is not automated. |
+| `docs/SIDELOAD.md` | Build the unsigned IPA via GitHub Actions (no Mac) and install on your iPhone without the App Store. |
+| `.github/workflows/build-ipa.yml` | CI: `core-tests` (Swift) + `backend-tests` (pytest) → XcodeGen → `xcodebuild` (unsigned) → IPA artifact. |
+| `app/PearlCameraCopy/` | The app: SwiftUI + AVFoundation + Vision + Core Image, iOS 18+. |
+| `app/PearlCameraCopy/Packages/PearlCoachCore/` | Pure coach logic + tests (local Swift package). |
+| `backend/` | Optional remote analysis backend (FastAPI + provider abstraction + tests). |
 
-## The clone in one paragraph
+## The app in one paragraph
 
-A native iPhone camera app that mirrors Pearl Camera's surface: tap the pearl → the coach finds the subject (Vision saliency / face detection), draws the frame to aim for, shows "Move phone left & down" with an arrow, locks green when the frame is centered, zooms in on lock and prints a light/background tip. Then: 10 film filters with a strength slider, 8 adjustment sliders + auto-balance, 5 white frame styles with hand-lettered captions, glowing film date stamp, EXIF print on the frame, non-destructive in-app library, import from Photos, share/save, all iPhone lenses, 0.5–8× zoom stops, 4 aspect ratios, grid, level, timer, shoot series (1–20 photos, 1–10 s apart), Apple ProRAW, front ring light.
+A native iPhone camera app that mirrors Pearl Camera's surface: tap the pearl
+→ the coach finds the subject, draws the frame to aim for, shows a guide
+arrow when tracking is reliable, locks green only when the frame is genuinely
+ready, zooms in once and prints a tip. The v2.0 coach evaluates **six
+dimensions** (subject, composition, lighting, background, technical quality,
+photographic potential), never auto-approves a scene, gives **one actionable
+instruction at a time**, supports **eight photography modes**, and can
+optionally call a **remote vision model** (validated, throttled, opt-in,
+HTTPS, no keys in the app) for scene understanding while Apple Vision runs
+the real-time loop on-device. Then the original Pearl surface: 10 film
+filters with strength slider, 8 adjustment sliders + auto-balance, 5 white
+frame styles with hand-lettered captions, glowing film date stamp, EXIF
+print on the frame, non-destructive in-app library, import from Photos,
+share/save, all iPhone lenses, 0.5–8× zoom stops, 4 aspect ratios, grid,
+level, timer, shoot series (1–20 photos, 1–10 s apart), Apple ProRAW, front
+ring light.
 
-**One deliberate substitution:** Pearl's coach sends a ~768 px scan JPEG to its server, which calls Anthropic Claude. The clone runs Apple Vision on-device instead — same loop, no network, unlimited scans. **Omitted:** iCloud sync (free sideload profiles cannot carry the CloudKit capability), subscriptions (there are none), Lock Screen/Control Center controls, optional location-in-photo.
+**Default is fully on-device.** No backend URL compiled in → no network, no
+scan quota, nothing leaves the phone. Remote AI is opt-in in Settings and
+requires the backend described in `docs/BACKEND.md`.
+
+**Omitted:** iCloud sync (free sideload profiles cannot carry the CloudKit
+capability), subscriptions (there are none), Lock Screen/Control Center
+controls, optional location-in-photo.
+
+## Test in one line
+
+```powershell
+# backend (works on this Windows machine)
+cd backend; python -m pytest -q
+# Swift core (macOS / CI)
+cd app/PearlCameraCopy/Packages/PearlCoachCore; swift test
+```

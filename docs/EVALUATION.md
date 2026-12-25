@@ -73,3 +73,99 @@ Consequences (why it's robust and why it needs a network): subject selection is 
 ## 5. One-line read
 
 Pearl Camera is a cloud-coached camera: the scan is a 768 px JPEG answered by Claude, the rest is a well-built on-device camera + film-filter suite. The clone keeps the loop, the film look and the library, and replaces the cloud brain with Apple Vision so the whole thing fits in a sideloaded unsigned IPA.
+
+---
+
+## 6. Upgrade to v2.0 — audit, plan, implementation
+
+### 6.1 Audit — why the v1 coach approved almost every scene
+
+The v1 coach (`CoachEngine` → `CoachState`) had one decision rule: find a
+subject box (face → attention saliency → objectness saliency), compare its
+centre to a fixed target box, and lock green once the box stayed within
+tolerance for a few frames. Everything else was decoration:
+
+1. **No negative evidence existed.** The evaluator never measured lighting,
+   exposure, clipping, background clutter, subject/background separation,
+   horizon tilt, sharpness, motion blur, subject size, headroom, edge
+   proximity or competing subjects. With nothing to fail, the only possible
+   verdict was "ready" as soon as any box sat near the centre.
+2. **The saliency fallback always finds *something*.** Attention/objectness
+   saliency returns the most visually salient region of any frame — a lamp, a
+   chair, a patch of wall. The coach then centred *that* and declared the shot
+   right. That is why a cluttered room, a blurry frame or a backlit scene all
+   looked "ready".
+3. **Confidence was not modelled.** Face detection carried no confidence into
+   the decision; saliency boxes were trusted at a flat 0.55; there was no
+   `uncertain` state, so the UI could never say "I can't tell yet".
+4. **The framing target was mode-independent and centre-only.** Off-centre
+   compositions (rule of thirds, deliberate asymmetry) were "wrong", while a
+   subject dead-centre with a blown-out background was "right".
+5. **Guidance had no reliability gate.** Arrows could appear from a single
+   unstable frame, and the subject box jittered.
+6. **No remote understanding.** On-device heuristics alone cannot judge
+   whether a scene tells a story or whether a background distracts in
+   context; the clone's substitution of Vision for Claude was a loop match,
+   not an intelligence match.
+7. **No tests.** Nothing pinned the behaviour, so the "approve everything"
+   rule was invisible.
+
+### 6.2 Implementation plan
+
+1. Extract pure logic into a local Swift package (`PearlCoachCore`) so it is
+   unit-testable with `swift test` without a simulator.
+2. Add a six-dimension local evaluator (`subject`, `composition`, `lighting`,
+   `background`, `technical_quality`, `photographic_potential`) over measured
+   pixel metrics + Vision observations, emitting typed issues with severity.
+3. Add a structured analysis contract (`scene_summary`, `subject`, `scores`,
+   `verdict`, `main_issue`, `instruction`, `ready_to_capture`, `confidence`)
+   with strict validation on both sides (Swift + Python).
+4. Add the hybrid remote path: on-device per frame; resized JPEG + local
+   context to a FastAPI backend wrapping a VLM only on meaningful scene
+   changes; cancel obsolete requests; drop stale feedback; validate replies;
+   fall back to local on failure; no keys in the app; consent toggle.
+5. Make the coach conservative: no auto-approve, one instruction at a time,
+   no invented problems, allow unconventional composition, support
+   `uncertain`, remote "ready" gated by confidence and hard local defects.
+6. Rework guidance: arrows only when tracking is reliable, hysteresis,
+   smoothing, front-camera mirror mapping, auto-zoom only when ready and
+   steady.
+7. Add eight photography modes that shift weights, framing targets, horizon
+   tolerance, advice and the remote prompt.
+8. Upgrade the UI: clear states, one primary instruction + one tip, hidden
+   six-score detail behind "Why this score".
+9. Add the test suites (12 scenarios + modes, validation, merge rules,
+   guidance, geometry/metrics, provider behaviour, performance/privacy
+   bounds, backend API/provider/validator) and wire them into CI before the
+   IPA build.
+
+### 6.3 What shipped
+
+| Area | v1 | v2.0 |
+|---|---|---|
+| Decision inputs | subject box position | 6 scores, typed issues, stability, horizon, clutter, exposure, separation, subject count |
+| Verdicts | ready / not | `not_ready`, `needs_adjustment`, `ready`, `uncertain` |
+| "Ready" rule | box near centre | no emitted issues + threshold gates locally; remote ready requires confidence ≥ 0.60 and no hard local defect |
+| Guidance | arrows on any frame | reliable tracking only (≥3 stable frames, low motion, confidence ≥ 0.5), hysteresis, smoothing |
+| Auto-zoom | on lock | ready + stability ≥ 0.72 + confidence ≥ 0.55, once per lock cycle |
+| Modes | none | automatic, portrait, street, landscape, architecture, food, night, pets |
+| Remote AI | none | optional validated VLM via FastAPI backend; opt-in; scene-change gated; HTTPS; no retention; no keys in app |
+| UI | banner + arrows | state chip, scene summary, one instruction, one tip, expandable score detail, mode chips, consent disclosure |
+| Tests | none | `swift test` (8 files) + `pytest` (3 files) + 12 scenario fixtures + mode tests |
+
+Details: `docs/ARCHITECTURE.md` (pipeline, rules, privacy),
+`docs/BACKEND.md` (running the backend, env vars, endpoints),
+`docs/TESTING.md` (test inventory, how to run, manual smoke list).
+
+### 6.4 Verification status
+
+- Backend suite runs locally on this Windows machine: `pytest` green (mocked
+  providers; no real credentials).
+- Swift core and the iOS app compile/test on GitHub Actions (`core-tests`,
+  `backend-tests`, then `build` on `macos-15`); see the latest run on
+  `Omar1312/pearl-camera-clone`.
+- Device-only checks (Vision observations, mirror alignment, zoom mapping,
+  ProRAW, real VLM quality) remain manual — see `docs/TESTING.md` §3–4.
+- Remote VLM credentials/deployment are not configured in this repo; the
+  local on-device coach is the default working path and remote is activated
+  with env vars + build settings as documented in `docs/BACKEND.md`.
