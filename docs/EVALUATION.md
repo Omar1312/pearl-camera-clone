@@ -159,11 +159,20 @@ Details: `docs/ARCHITECTURE.md` (pipeline, rules, privacy),
 
 ### 6.4 Verification status
 
-- Backend suite runs locally on this Windows machine: `pytest` green (mocked
-  providers; no real credentials).
-- Swift core and the iOS app compile/test on GitHub Actions (`core-tests`,
-  `backend-tests`, then `build` on `macos-15`); see the latest run on
-  `Omar1312/pearl-camera-clone`.
+- Backend suite runs locally on this Windows machine: `pytest` → **51 passed**
+  (mocked providers; no real credentials).
+- GitHub Actions run **#51796943580** (commit `03960d5`, repo
+  `Omar1312/pearl-camera-clone`) is **green**: `backend-tests` (pytest on
+  ubuntu-latest, Python 3.12), `core-tests` (`swift test` in
+  `Packages/PearlCoachCore` on macos-15), and `build` (XcodeGen →
+  `xcodebuild` unsigned Release for `generic/platform=iOS` on Xcode 16.4).
+  One packaging fix was needed along the way: `Package.swift` now uses the
+  string platform form `.iOS("18.0")` / `.macOS("14.0")` so the
+  `swift-tools-version:5.9` manifest resolves under Xcode's package loader.
+- Built IPA: `dist/PearlCamera-unsigned.ipa` — 523,070 bytes, SHA-256
+  `A4FAB56FEF530160E1FDFC69BBA6A9528EEC490F1EAC5EC212C5A8F5B397BAF1`;
+  Info.plist version `2.0` / build `2`, `CoachBackendURL` and
+  `CoachBackendToken` empty, `NSAllowsLocalNetworking` present.
 - Device-only checks (Vision observations, mirror alignment, zoom mapping,
   ProRAW, real VLM quality) remain manual — see `docs/TESTING.md` §3–4.
 - Remote VLM credentials/deployment are not configured in this repo; the

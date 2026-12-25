@@ -43,6 +43,13 @@ requires the backend described in `docs/BACKEND.md`.
 capability), subscriptions (there are none), Lock Screen/Control Center
 controls, optional location-in-photo.
 
+## Build status
+
+Latest green CI run: **#51796943580** (`core-tests` + `backend-tests` + `build`).
+Built IPA on this PC: `dist\PearlCamera-unsigned.ipa` — 523,070 bytes,
+SHA-256 `A4FAB56FEF530160E1FDFC69BBA6A9528EEC490F1EAC5EC212C5A8F5B397BAF1`
+(version 2.0, build 2, on-device by default).
+
 ## Test in one line
 
 ```powershell

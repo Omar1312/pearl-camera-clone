@@ -1,6 +1,6 @@
 # Sideload guide — get the clone onto your iPhone without the App Store
 
-> **Already built.** The repo `Omar1312/pearl-camera-clone` builds the unsigned IPA on GitHub Actions (macos-15, Xcode). The v1.0 build (run #51642008621) is on this PC at `dist\PearlCamera-unsigned.ipa` (275,188 bytes, SHA-256 `A565A8A4A4762C7B5E02CD7E6CCDB4D1238D11C40AF8DE91038F3C3E2ED81FB4`). The v2.0 build (coach upgrade) is produced by the same workflow after `core-tests` and `backend-tests` pass — download the latest green run's `PearlCamera-unsigned-ipa` artifact and replace `dist\PearlCamera-unsigned.ipa`. You can skip straight to **B** below. (Section A is kept for rebuilds.)
+> **Already built (v2.0).** GitHub Actions run **#51796943580** is green on commit `03960d5` — `backend-tests` (pytest, 51 passed), `core-tests` (`swift test`, PearlCoachCore), and `build` (XcodeGen + `xcodebuild` unsigned, macos-15, Xcode 16.4). The IPA is on this PC at `dist\PearlCamera-unsigned.ipa` (**523,070 bytes**, SHA-256 `A4FAB56FEF530160E1FDFC69BBA6A9528EEC490F1EAC5EC212C5A8F5B397BAF1`) and on GitHub: repo `Omar1312/pearl-camera-clone` → Actions → run 51796943580 → Artifacts → `PearlCamera-unsigned-ipa`. Info.plist inside: version `2.0`, build `2`, `CoachBackendURL`/`CoachBackendToken` empty (on-device only). The previous v1.0 IPA (run #51642008621, 275,188 bytes) has been replaced. You can skip straight to **B** below. (Section A is kept for rebuilds.)
 
 You need: a Windows PC (this machine), your iPhone (iOS 18+), a USB cable, an Apple ID with 2-factor auth on.
 
