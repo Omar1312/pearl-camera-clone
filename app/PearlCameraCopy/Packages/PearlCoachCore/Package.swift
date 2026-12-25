@@ -4,8 +4,9 @@ import PackageDescription
 let package = Package(
     name: "PearlCoachCore",
     platforms: [
-        .iOS(.v18),
-        .macOS(.v14),
+        // String form keeps PackageDescription 5.9 compatibility (the .v18 constant needs tools 6.0).
+        .iOS("18.0"),
+        .macOS("14.0"),
     ],
     products: [
         .library(name: "PearlCoachCore", targets: ["PearlCoachCore"]),
