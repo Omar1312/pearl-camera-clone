@@ -18,6 +18,11 @@ struct CoachFrameResult {
     let jpeg: Data?
     let jpegWidth: Int
     let jpegHeight: Int
+    /// v3.0: real per-frame observations (faces, humans, animals, rectangles, saliency)
+    /// exported for the scene-understanding layer. Boxes are Vision normalized (bottom-left).
+    let observations: [SceneObservation]
+    let aspect: Double
+    let frameIndex: Int
 }
 
 final class CoachEngine {
@@ -39,9 +44,13 @@ final class CoachEngine {
     private var cachedHorizon: Double?
     private var cachedLabels: [String] = []
     private var cachedTypeGuess: SubjectType = .other
+    private var cachedAnimalObservations: [SceneObservation] = []
+    private var cachedRectangleObservations: [SceneObservation] = []
     private var lastClassifyTime: CFAbsoluteTime = -10
     private var lastSaliencyTime: CFAbsoluteTime = -10
     private var lastHorizonTime: CFAbsoluteTime = -10
+    private var lastAnimalTime: CFAbsoluteTime = -10
+    private var lastRectangleTime: CFAbsoluteTime = -10
 
     func reset() {
         previousFrame = nil
@@ -58,9 +67,13 @@ final class CoachEngine {
         cachedHorizon = nil
         cachedLabels = []
         cachedTypeGuess = .other
+        cachedAnimalObservations = []
+        cachedRectangleObservations = []
         lastClassifyTime = -10
         lastSaliencyTime = -10
         lastHorizonTime = -10
+        lastAnimalTime = -10
+        lastRectangleTime = -10
     }
 
     func process(pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, front: Bool,
@@ -83,8 +96,10 @@ final class CoachEngine {
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:])
 
         let facesReq = VNDetectFaceRectanglesRequest()
-        try? handler.perform([facesReq])
+        let humansReq = VNDetectHumanRectanglesRequest()
+        try? handler.perform([facesReq, humansReq])
         let faces = facesReq.results ?? []
+        let humans = humansReq.results ?? []
         cachedFaceCount = faces.count
         let bestFace = faces.max {
             ($0.boundingBox.width * $0.boundingBox.height) < ($1.boundingBox.width * $1.boundingBox.height)
@@ -131,6 +146,41 @@ final class CoachEngine {
             let top = (classify.results ?? []).filter { $0.confidence >= 0.25 }.prefix(5)
             cachedLabels = top.map { $0.identifier.replacingOccurrences(of: "_", with: " ") }
             cachedTypeGuess = SubjectTypeGuesser.guess(labels: cachedLabels)
+        }
+
+        // Animal + rectangle detectors run on their own throttles; cached between runs.
+        if now - lastAnimalTime >= 0.6 {
+            lastAnimalTime = now
+            let animalsReq = VNRecognizeAnimalsRequest()
+            try? handler.perform([animalsReq])
+            var found: [SceneObservation] = []
+            for obs in animalsReq.results ?? [] {
+                let box = NormRect.from(obs.boundingBox).clamped()
+                guard box.area >= 0.002 else { continue }
+                let best = obs.labels.max { $0.confidence < $1.confidence }
+                let label = (best?.identifier ?? "animal")
+                    .replacingOccurrences(of: "_", with: " ").lowercased()
+                let conf = max(0.5, Double(best?.confidence ?? obs.confidence))
+                found.append(SceneObservation(kind: .animal, label: label, box: box, confidence: conf))
+            }
+            cachedAnimalObservations = found
+        }
+
+        if now - lastRectangleTime >= 0.7 {
+            lastRectangleTime = now
+            let rectReq = VNDetectRectanglesRequest()
+            rectReq.maximumObservations = 4
+            rectReq.minimumConfidence = 0.55
+            rectReq.minimumSize = 0.12
+            rectReq.minimumAspectRatio = 0.35
+            rectReq.maximumAspectRatio = 3.0
+            rectReq.quadratureTolerance = 20
+            try? handler.perform([rectReq])
+            cachedRectangleObservations = (rectReq.results ?? []).map { obs in
+                SceneObservation(kind: .rectangle, label: "architecture",
+                                 box: NormRect.from(obs.boundingBox).clamped(),
+                                 confidence: max(0.5, Double(obs.confidence)))
+            }
         }
 
         // MARK: Subject selection: biggest face → attention saliency → objectness saliency
@@ -236,9 +286,32 @@ final class CoachEngine {
             jh = encoded.height
         }
 
+        // v3.0: export every real observation for the scene-understanding layer.
+        var observations: [SceneObservation] = []
+        for face in faces {
+            let box = NormRect.from(face.boundingBox).clamped()
+            let roll = face.roll.map { abs(Double($0.doubleValue)) * 180.0 / .pi }
+            observations.append(SceneObservation(kind: .face, label: "person", box: box,
+                                                 confidence: max(0.78, Double(face.confidence)),
+                                                 angleDegrees: roll))
+        }
+        for human in humans {
+            let box = NormRect.from(human.boundingBox).clamped()
+            observations.append(SceneObservation(kind: .human, label: "person", box: box,
+                                                 confidence: max(0.62, Double(human.confidence))))
+        }
+        observations.append(contentsOf: cachedAnimalObservations)
+        observations.append(contentsOf: cachedRectangleObservations)
+        let salientLabel = cachedLabels.first ?? "subject"
+        for box in cachedSalientBoxes {
+            observations.append(SceneObservation(kind: .saliency, label: salientLabel, box: box,
+                                                 confidence: 0.55))
+        }
+
         return CoachFrameResult(signals: signals, assessment: assessment, guide: guide, targetBox: target,
                                 signature: signature, sceneChanged: sceneChanged,
-                                jpeg: jpeg, jpegWidth: jw, jpegHeight: jh)
+                                jpeg: jpeg, jpegWidth: jw, jpegHeight: jh,
+                                observations: observations, aspect: aspect, frameIndex: frameIndex)
     }
 
     // MARK: Image helpers

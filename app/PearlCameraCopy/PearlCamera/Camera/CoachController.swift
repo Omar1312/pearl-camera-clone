@@ -9,6 +9,9 @@ import PearlCoachCore
 struct CoachUpdate {
     let state: CoachState
     let shouldAutoZoom: Bool
+    /// v3.0 session state: scene understanding, ranked opportunities, tracked labels,
+    /// composition plan, moment state machine and dynamic guidance.
+    let session: CoachSessionState?
 }
 
 final class CoachController {
@@ -16,6 +19,9 @@ final class CoachController {
     private let callbackQueue: DispatchQueue
     private let provider: RemoteCoachProvider?
     let backendConfigured: Bool
+    private let sessionCoordinator = CoachSessionCoordinator()
+    private var lastSceneInput: SceneFrameInput?
+    private var lastSessionState: CoachSessionState?
 
     private var gate = SceneChangeDetector()
     private var debouncer = VerdictDebouncer()
@@ -44,6 +50,7 @@ final class CoachController {
         let targetBox: NormRect
         let signature: SceneSignature?
         let mode: PhotographyMode
+        var session: CoachSessionState?
     }
 
     init(callbackQueue: DispatchQueue) {
@@ -67,6 +74,9 @@ final class CoachController {
         lastSnapshot = nil
         zoomConsumed = false
         lastMode = .automatic
+        sessionCoordinator.reset()
+        lastSceneInput = nil
+        lastSessionState = nil
         engine.reset()
     }
 
@@ -98,6 +108,50 @@ final class CoachController {
         stabilizer.reset()
         lastStableDecision = nil
         zoomConsumed = false
+        sessionCoordinator.reset()
+        lastSceneInput = nil
+        lastSessionState = nil
+    }
+
+    // MARK: Opportunity switching (same camera session, recalculated plan + moment)
+
+    @discardableResult
+    func selectOpportunity(id: String) -> CoachSessionState? {
+        guard sessionCoordinator.selectOpportunity(id: id) else { return nil }
+        return replanForSelection()
+    }
+
+    @discardableResult
+    func cycleOpportunity() -> CoachSessionState? {
+        guard sessionCoordinator.cycleOpportunity() else { return nil }
+        return replanForSelection()
+    }
+
+    /// Records an explicit user shutter press in the moment state machine and returns the
+    /// CAPTURED session state. Call on the video queue (same queue as process/reset).
+    @discardableResult
+    func markCaptured() -> CoachSessionState? {
+        guard sessionCoordinator.markCaptured() != nil,
+              let state = sessionCoordinator.currentState else { return nil }
+        lastSessionState = state
+        if var snap = lastSnapshot {
+            snap.session = state
+            lastSnapshot = snap
+        }
+        return state
+    }
+
+    private func replanForSelection() -> CoachSessionState? {
+        guard var input = lastSceneInput else { return lastSessionState }
+        input.frameIndex += 1
+        let state = sessionCoordinator.update(input, requestedMode: lastMode)
+        lastSceneInput = input
+        lastSessionState = state
+        if var snap = lastSnapshot {
+            snap.session = state
+            lastSnapshot = snap
+        }
+        return state
     }
 
     // MARK: Per-frame processing (video queue)
@@ -124,8 +178,37 @@ final class CoachController {
             }
         }
 
+        let freshRemote: CoachAnalysis? = {
+            guard let a = remoteAnalysis, let rsig = remoteSignature, remoteMode == mode,
+                  let sig = result.signature else { return nil }
+            if sig.distance(to: rsig) >= 0.10 || now - remoteReceivedAt > 6.0 { return nil }
+            return a
+        }()
+        let sceneInput = SceneFrameInput(
+            observations: result.observations,
+            classifiedLabels: result.signals.classifiedLabels,
+            horizonDegrees: result.signals.horizonDegrees,
+            frame: result.signals.frame,
+            stability: result.signals.motionStability,
+            motionDelta: result.signals.motionDelta,
+            sceneChanged: result.sceneChanged,
+            isMirrored: result.signals.isMirrored,
+            isFrontCamera: result.signals.isFrontCamera,
+            aspect: result.aspect,
+            frameIndex: result.frameIndex,
+            remoteOpportunities: freshRemote?.opportunities,
+            remoteSummary: freshRemote?.sceneSummary,
+            remoteTip: freshRemote?.instruction.description,
+            isAnalyzingRemote: remoteInFlight,
+            remoteNote: remoteNote
+        )
+        let session = sessionCoordinator.update(sceneInput, requestedMode: mode)
+        lastSceneInput = sceneInput
+        lastSessionState = session
+
         let snap = FrameSnapshot(signals: result.signals, assessment: result.assessment, guide: result.guide,
-                                 targetBox: result.targetBox, signature: result.signature, mode: mode)
+                                 targetBox: result.targetBox, signature: result.signature, mode: mode,
+                                 session: session)
         lastSnapshot = snap
 
         if wantsRemote, let sig = result.signature {
@@ -253,6 +336,6 @@ final class CoachController {
         if decision.verdict == .notReady || !snap.assessment.hasClearSubject {
             zoomConsumed = false
         }
-        onUpdate(CoachUpdate(state: state, shouldAutoZoom: shouldZoom))
+        onUpdate(CoachUpdate(state: state, shouldAutoZoom: shouldZoom, session: snap.session))
     }
 }

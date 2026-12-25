@@ -31,6 +31,7 @@ def test_valid_analysis_round_trips() -> None:
         "instruction",
         "ready_to_capture",
         "confidence",
+        "opportunities",
     }
 
 

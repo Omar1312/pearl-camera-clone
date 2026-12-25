@@ -55,5 +55,9 @@ def parse_analysis(raw: str) -> AnalysisResponse:
 
 
 def analysis_to_dict(analysis: AnalysisResponse) -> dict[str, Any]:
-    """Serialize with the exact keys the iOS app decodes."""
-    return analysis.model_dump()
+    """Serialize with the exact keys the iOS app decodes.
+
+    Optional null fields (absent opportunities, optional hint mode/box) are omitted,
+    matching the Swift encoder which only writes opportunities when present.
+    """
+    return analysis.model_dump(exclude_none=True)

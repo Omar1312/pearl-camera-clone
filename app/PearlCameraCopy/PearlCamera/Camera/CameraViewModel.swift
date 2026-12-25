@@ -48,6 +48,10 @@ final class CameraViewModel: NSObject, ObservableObject {
     static let modeKey = "pearl.coach.mode"
     static let consentKey = "pearl.coach.remoteConsent"
 
+    private let sceneSnapshotLock = NSLock()
+    private var latestSceneSnapshot: CaptureSceneSnapshot?
+    private var pendingCaptureScene: CaptureSceneSnapshot?
+
     private var rawFlags: [Int64: Bool] = [:]
     private let rawFlagsLock = NSLock()
     private var capturing = false
@@ -64,12 +68,21 @@ final class CameraViewModel: NSObject, ObservableObject {
         didSet {
             if !coachEnabled {
                 lastCoachPhase = .idle
-                DispatchQueue.main.async { self.coachState = .idle }
+                DispatchQueue.main.async {
+                    self.coachState = .idle
+                    self.sessionState = nil
+                }
+                sceneSnapshotLock.lock()
+                latestSceneSnapshot = nil
+                pendingCaptureScene = nil
+                sceneSnapshotLock.unlock()
                 videoQueue.async { self.coachController.reset() }
             }
         }
     }
     @Published var coachState: CoachState = .idle
+    /// v3.0 live session state: ranked opportunities, labels, plan, moment machine, guidance.
+    @Published var sessionState: CoachSessionState?
     @Published var coachingMode: PhotographyMode = .automatic {
         didSet {
             guard oldValue != coachingMode else { return }
@@ -378,7 +391,42 @@ final class CameraViewModel: NSObject, ObservableObject {
         burstTaken = 0
     }
 
+    // MARK: Opportunity selection (recalculates plan + moment in place)
+
+    func selectOpportunity(_ id: String) {
+        videoQueue.async { [weak self] in
+            guard let self, let state = self.coachController.selectOpportunity(id: id) else { return }
+            DispatchQueue.main.async {
+                guard self.coachEnabled else { return }
+                self.sessionState = state
+            }
+        }
+    }
+
+    func cycleOpportunity() {
+        videoQueue.async { [weak self] in
+            guard let self, let state = self.coachController.cycleOpportunity() else { return }
+            DispatchQueue.main.async {
+                guard self.coachEnabled else { return }
+                self.sessionState = state
+            }
+        }
+    }
+
     // MARK: Photo capture
+
+    /// Marks the user's explicit capture in the moment state machine (video queue owns controller state).
+    private func notifyCoachCaptured() {
+        guard coachEnabled else { return }
+        videoQueue.async { [weak self] in
+            guard let self else { return }
+            let state = self.coachController.markCaptured()
+            DispatchQueue.main.async {
+                guard self.coachEnabled else { return }
+                self.sessionState = state
+            }
+        }
+    }
 
     @discardableResult
     func capturePhoto() -> Bool {
@@ -389,6 +437,11 @@ final class CameraViewModel: NSObject, ObservableObject {
         }
         capturing = true
         rawFlagsLock.unlock()
+
+        // Preserve the selected opportunity / mode / scene / moment at the moment of capture.
+        sceneSnapshotLock.lock()
+        pendingCaptureScene = latestSceneSnapshot
+        sceneSnapshotLock.unlock()
 
         sessionQueue.async {
             guard let device = self.currentDevice else {
@@ -478,7 +531,13 @@ extension CameraViewModel: AVCaptureVideoDataOutputSampleBufferDelegate {
             DispatchQueue.main.async {
                 guard self.coachEnabled else { return }
                 self.coachState = state
+                self.sessionState = update.session
                 if !state.tip.isEmpty { self.lastTip = state.tip }
+                if let snap = update.session?.snapshot {
+                    self.sceneSnapshotLock.lock()
+                    self.latestSceneSnapshot = snap
+                    self.sceneSnapshotLock.unlock()
+                }
             }
             if update.shouldAutoZoom {
                 self.bumpZoom(factor: 1.25)
@@ -496,6 +555,7 @@ extension CameraViewModel: AVCapturePhotoCaptureDelegate {
         let isRaw = rawFlags.removeValue(forKey: uid) ?? false
         rawFlagsLock.unlock()
         finishCapture()
+        notifyCoachCaptured()
 
         if let error {
             DispatchQueue.main.async {
@@ -513,6 +573,11 @@ extension CameraViewModel: AVCapturePhotoCaptureDelegate {
         shot.capture = Self.captureInfo(from: photo.metadata)
         let tip = lastTip
         shot.coachTip = tip.isEmpty ? nil : tip
+        sceneSnapshotLock.lock()
+        let sceneSnapshot = pendingCaptureScene
+        pendingCaptureScene = nil
+        sceneSnapshotLock.unlock()
+        shot.coachScene = sceneSnapshot
         let ext = isRaw ? "dng" : "jpg"
 
         DispatchQueue.main.async {

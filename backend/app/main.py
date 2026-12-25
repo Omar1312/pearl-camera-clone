@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from .config import Settings
 from .schema import AnalyzeRequest
-from .validate import AnalysisParseError, parse_analysis
+from .validate import AnalysisParseError, analysis_to_dict, parse_analysis
 from .vlm import ProviderError, ProviderTimeout, VLMProvider, create_provider, decode_image_bytes
 
 logger = logging.getLogger("pearl_coach")
@@ -92,7 +92,7 @@ def create_app(
             analysis.confidence,
             elapsed_ms,
         )
-        return JSONResponse(content=analysis.model_dump(), headers={"Cache-Control": "no-store"})
+        return JSONResponse(content=analysis_to_dict(analysis), headers={"Cache-Control": "no-store"})
 
     return app
 

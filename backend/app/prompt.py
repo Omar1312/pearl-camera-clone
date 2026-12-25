@@ -24,7 +24,18 @@ The JSON schema is fixed:
                               hold_steady|steady_horizon|simplify_background|choose_subject|
                               wait_for_light|none},
   "ready_to_capture": boolean,        // true ONLY when verdict is "ready"
-  "confidence": number 0..1
+  "confidence": number 0..1,
+  "opportunities": [                  // optional; 0-6 real visible opportunities, strongest first
+    {
+      "label": string,              // <= 32 chars, short uppercase kind, e.g. PERSON, PORTRAIT, ARCHITECTURE, REFLECTIONS
+      "composition": string,        // <= 160 chars, composition guidance for THIS opportunity
+      "camera_position": string,    // <= 160 chars, where the photographer/phone should move or stand
+      "moment": string,             // <= 160 chars, what moment or light to wait for
+      "confidence": number 0..1,    // how sure you are that this opportunity is real
+      "mode": one of the shooting modes above,   // optional suggested mode
+      "box": [x, y, width, height]               // optional normalized 0..1 region of the subject
+    }
+  ]
 }
 
 Verdict rules:
@@ -42,6 +53,12 @@ Do not ask the photographer to center a subject that is intentionally placed.
 sharpness, horizon, detected faces), not ground truth.
 - Scores are independent 0..100 judgements. confidence reflects how sure you are about the verdict.
 - Keep the instruction physically actionable with the phone in hand (move, rotate, step, hold steady, wait).
+- Multi-opportunity rules: a scene can hold several real photographic opportunities (e.g. a person, \
+an archway, reflections). List each distinct visible opportunity once, strongest first, max 6. \
+Only include subjects actually visible in the image; never invent one. confidence is honest per \
+opportunity. Each composition, camera_position and moment must be specific to that opportunity and \
+must not contradict each other. If there is no real opportunity, return [] or omit the field. \
+The app reconciles these hints against on-device tracking and always keeps final control of the camera.
 
 Mode guidance:
 <<MODE_GUIDANCE>>

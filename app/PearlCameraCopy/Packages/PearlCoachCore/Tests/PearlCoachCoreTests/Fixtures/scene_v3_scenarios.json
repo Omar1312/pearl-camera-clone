@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "description": "Realistic v3 scene-understanding fixtures: good and poor opportunities across street, portrait, architecture, landscape, food and nature. Boxes are Vision-normalized upright (y-up), target boxes computed for a 3:4 portrait frame (aspect 0.75).",
+  "scenarios": [
+    {
+      "id": "street_good_entrant",
+      "category": "street",
+      "title": "Urban street with a person waiting for a passer-by to enter",
+      "mode": "street",
+      "classified_labels": ["street", "city", "crosswalk"],
+      "stability": 0.85,
+      "motion_delta": 0.01,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.50,
+      "luma_std": 0.16,
+      "observations": [
+        {"kind": "human", "label": "person", "box": [0.14667, 0.18, 0.74666, 0.56], "confidence": 0.93}
+      ],
+      "entrant": {
+        "kind": "human",
+        "label": "person",
+        "box": [0.30, 0.25, 0.18, 0.35],
+        "confidence": 0.86,
+        "after_frames": 12
+      },
+      "expect": {
+        "has_opportunity": true,
+        "top_kind": "street",
+        "effective_mode": "street",
+        "expect_ready": true,
+        "expect_waiting_message": "Wait for the person to enter the frame."
+      }
+    },
+    {
+      "id": "street_poor_tiny_subject",
+      "category": "street",
+      "title": "Street frame with a speck of a subject, too small to read",
+      "mode": "street",
+      "classified_labels": ["street", "traffic"],
+      "stability": 0.8,
+      "motion_delta": 0.01,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.45,
+      "luma_std": 0.15,
+      "observations": [
+        {"kind": "human", "label": "person", "box": [0.40, 0.40, 0.02, 0.02], "confidence": 0.8}
+      ],
+      "expect": {
+        "has_opportunity": false,
+        "expect_ready": false
+      }
+    },
+    {
+      "id": "portrait_good_centered",
+      "category": "portrait",
+      "title": "Single person placed on the portrait target frame",
+      "mode": "portrait",
+      "classified_labels": ["portrait", "person"],
+      "stability": 0.82,
+      "motion_delta": 0.01,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.52,
+      "luma_std": 0.16,
+      "observations": [
+        {"kind": "face", "label": "person", "box": [0.07333, 0.16, 0.85334, 0.64], "confidence": 0.96}
+      ],
+      "expect": {
+        "has_opportunity": true,
+        "top_kind": "portrait",
+        "effective_mode": "portrait",
+        "expect_ready": true,
+        "expect_waiting_message": "Hold steady — waiting for the frame to settle."
+      }
+    },
+    {
+      "id": "portrait_poor_low_confidence",
+      "category": "portrait",
+      "title": "Dim portrait detection under the confidence floor",
+      "mode": "portrait",
+      "classified_labels": ["portrait"],
+      "stability": 0.8,
+      "motion_delta": 0.01,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.40,
+      "luma_std": 0.14,
+      "observations": [
+        {"kind": "face", "label": "person", "box": [0.2, 0.2, 0.3, 0.4], "confidence": 0.18}
+      ],
+      "expect": {
+        "has_opportunity": false,
+        "expect_ready": false
+      }
+    },
+    {
+      "id": "architecture_good_centered",
+      "category": "architecture",
+      "title": "Centered facade with level lines",
+      "mode": "architecture",
+      "classified_labels": ["architecture", "building"],
+      "stability": 0.86,
+      "motion_delta": 0.008,
+      "horizon_degrees": 0.2,
+      "luma_mean": 0.50,
+      "luma_std": 0.17,
+      "observations": [
+        {"kind": "rectangle", "label": "architecture", "box": [0.1, 0.2, 0.8, 0.6], "confidence": 0.92}
+      ],
+      "expect": {
+        "has_opportunity": true,
+        "top_kind": "architecture",
+        "effective_mode": "architecture",
+        "expect_ready": true,
+        "expect_waiting_message": "Hold steady — waiting for the frame to settle."
+      }
+    },
+    {
+      "id": "architecture_poor_too_small",
+      "category": "architecture",
+      "title": "Distant facade below the minimum subject area",
+      "mode": "architecture",
+      "classified_labels": ["building"],
+      "stability": 0.86,
+      "motion_delta": 0.008,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.5,
+      "luma_std": 0.16,
+      "observations": [
+        {"kind": "rectangle", "label": "architecture", "box": [0.45, 0.45, 0.03, 0.03], "confidence": 0.9}
+      ],
+      "expect": {
+        "has_opportunity": false,
+        "expect_ready": false
+      }
+    },
+    {
+      "id": "landscape_good_mountain",
+      "category": "landscape",
+      "title": "Mountain ridge on the landscape target",
+      "mode": "landscape",
+      "classified_labels": ["landscape", "mountain", "sky"],
+      "stability": 0.88,
+      "motion_delta": 0.008,
+      "horizon_degrees": -0.3,
+      "luma_mean": 0.50,
+      "luma_std": 0.15,
+      "observations": [
+        {"kind": "saliency", "label": "mountain", "box": [0.16667, 0.23, 0.66666, 0.5], "confidence": 0.90}
+      ],
+      "expect": {
+        "has_opportunity": true,
+        "top_kind": "landscape",
+        "effective_mode": "landscape",
+        "expect_ready": true,
+        "expect_waiting_message": "Hold steady — waiting for the frame to settle."
+      }
+    },
+    {
+      "id": "landscape_poor_speck",
+      "category": "landscape",
+      "title": "Tiny saliency blip with no usable landscape subject",
+      "mode": "landscape",
+      "classified_labels": ["sky"],
+      "stability": 0.88,
+      "motion_delta": 0.008,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.5,
+      "luma_std": 0.15,
+      "observations": [
+        {"kind": "saliency", "label": "mountain", "box": [0.48, 0.48, 0.02, 0.02], "confidence": 0.8}
+      ],
+      "expect": {
+        "has_opportunity": false,
+        "expect_ready": false
+      }
+    },
+    {
+      "id": "food_good_plate",
+      "category": "food",
+      "title": "Dish centered for a 40-degree food frame",
+      "mode": "food",
+      "classified_labels": ["food", "dish"],
+      "stability": 0.84,
+      "motion_delta": 0.008,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.55,
+      "luma_std": 0.18,
+      "observations": [
+        {"kind": "objectness", "label": "food", "box": [0.1, 0.16, 0.8, 0.6], "confidence": 0.88}
+      ],
+      "expect": {
+        "has_opportunity": true,
+        "top_kind": "food",
+        "effective_mode": "food",
+        "expect_ready": true,
+        "expect_waiting_message": "Hold steady — waiting for the frame to settle."
+      }
+    },
+    {
+      "id": "food_poor_too_small",
+      "category": "food",
+      "title": "Dish barely visible at the edge of the table",
+      "mode": "food",
+      "classified_labels": ["food"],
+      "stability": 0.84,
+      "motion_delta": 0.008,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.55,
+      "luma_std": 0.18,
+      "observations": [
+        {"kind": "objectness", "label": "food", "box": [0.46, 0.46, 0.03, 0.03], "confidence": 0.85}
+      ],
+      "expect": {
+        "has_opportunity": false,
+        "expect_ready": false
+      }
+    },
+    {
+      "id": "nature_good_tree",
+      "category": "nature",
+      "title": "Isolated tree with clean background",
+      "mode": "landscape",
+      "classified_labels": ["nature", "plant", "tree"],
+      "stability": 0.86,
+      "motion_delta": 0.008,
+      "horizon_degrees": 0.1,
+      "luma_mean": 0.52,
+      "luma_std": 0.16,
+      "observations": [
+        {"kind": "saliency", "label": "tree", "box": [0.13333, 0.205, 0.73334, 0.55], "confidence": 0.89}
+      ],
+      "expect": {
+        "has_opportunity": true,
+        "top_kind": "plant",
+        "effective_mode": "landscape",
+        "expect_ready": true,
+        "expect_waiting_message": "Hold steady — waiting for the frame to settle."
+      }
+    },
+    {
+      "id": "nature_poor_empty",
+      "category": "nature",
+      "title": "No salient natural subject detected",
+      "mode": "landscape",
+      "classified_labels": ["sky"],
+      "stability": 0.86,
+      "motion_delta": 0.008,
+      "horizon_degrees": 0.0,
+      "luma_mean": 0.5,
+      "luma_std": 0.15,
+      "observations": [],
+      "expect": {
+        "has_opportunity": false,
+        "expect_ready": false
+      }
+    }
+  ]
+}

@@ -82,7 +82,8 @@ struct CameraView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            CameraPreview(session: model.session, coachState: model.coachState, ringLight: ringLight)
+            CameraPreview(session: model.session, coachState: model.coachState,
+                          sessionState: model.sessionState, ringLight: ringLight)
                 .ignoresSafeArea()
 
             if grid { GridOverlay().ignoresSafeArea() }
@@ -112,6 +113,7 @@ struct CameraView: View {
                         .padding(.horizontal, 24)
                 }
                 Spacer()
+                momentPill
                 bottomBar
             }
         }
@@ -203,42 +205,60 @@ struct CameraView: View {
         }
     }
 
+    private var session: CoachSessionState? { model.sessionState }
+
     private var coachCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Circle().fill(stateColor).frame(width: 8, height: 8)
-                Text(coach.stateLabel.isEmpty ? "Analyzing scene" : coach.stateLabel)
+                Text(statusText)
                     .font(.system(size: 12, weight: .bold, design: .rounded))
                     .foregroundStyle(stateColor)
                     .textCase(.uppercase)
-                if coach.phase != .analyzing && !coach.subjectName.isEmpty {
-                    Text("· \(coach.subjectName)")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .lineLimit(1)
-                }
                 Spacer(minLength: 0)
                 if coach.isAnalyzingRemote {
                     ProgressView().scaleEffect(0.6).tint(.white)
                 }
             }
-            if !coach.sceneSummary.isEmpty {
-                Text(coach.sceneSummary)
+            if let session, let opp = session.selectedOpportunity {
+                HStack(spacing: 6) {
+                    Text("SELECTED")
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.yellow, in: Capsule())
+                    Text(opp.visualLabel)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                }
+            }
+            if !instructionText.isEmpty {
+                Text(instructionText)
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let session, !session.guidance.momentGuidance.isEmpty,
+               session.moment.state != .scanning {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(session.moment.state.title.uppercased())
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Text(session.guidance.momentGuidance)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(momentColor(session.moment.state))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !sceneSummaryText.isEmpty {
+                Text(sceneSummaryText)
                     .font(.system(size: 13, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !coach.instructionTitle.isEmpty {
-                Text(coach.instructionTitle)
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                Text(coach.instructionText)
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !coach.tip.isEmpty {
-                Text(coach.tip)
+            if !tipText.isEmpty {
+                Text(tipText)
                     .font(.system(size: 12, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
@@ -271,10 +291,73 @@ struct CameraView: View {
         .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 18))
         .padding(.horizontal, 16)
         .animation(.easeInOut(duration: 0.2), value: coach.phase)
-        .animation(.easeInOut(duration: 0.2), value: coach.instructionTitle)
+        .animation(.easeInOut(duration: 0.2), value: session?.guidance.instruction)
+        .animation(.easeInOut(duration: 0.2), value: session?.moment.state)
+    }
+
+    // MARK: v3 guidance derivations (every line comes from live session state)
+
+    private var statusText: String {
+        if let line = session?.guidance.analysisStatus, !line.isEmpty { return line }
+        return coach.stateLabel.isEmpty ? "Analyzing scene" : coach.stateLabel
+    }
+
+    private var instructionText: String {
+        if let session {
+            let line = session.guidance.instruction
+            if !line.isEmpty { return line }
+        }
+        if !coach.instructionTitle.isEmpty { return coach.instructionTitle }
+        return coach.instructionText
+    }
+
+    private var sceneSummaryText: String {
+        if let text = session?.guidance.sceneSummary, !text.isEmpty { return text }
+        return coach.sceneSummary
+    }
+
+    private var tipText: String {
+        if let tip = session?.guidance.tip, !tip.isEmpty { return tip }
+        return coach.tip
+    }
+
+    private func momentColor(_ state: MomentState) -> Color {
+        switch state {
+        case .readyToCapture, .momentDetected, .captured: return .green
+        case .waitingForMoment, .compositionLocked: return .yellow
+        default: return .white
+        }
+    }
+
+    @ViewBuilder private var momentPill: some View {
+        if model.coachEnabled, let session = session,
+           session.moment.state != .scanning,
+           !session.guidance.momentGuidance.isEmpty {
+            VStack(spacing: 2) {
+                Text(session.moment.state.title.uppercased())
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.7))
+                Text(session.guidance.momentGuidance)
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(momentColor(session.moment.state))
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 24)
+            .padding(.bottom, 10)
+            .animation(.easeInOut(duration: 0.2), value: session.moment.state)
+        }
     }
 
     private var stateColor: Color {
+        if let state = session?.moment.state {
+            switch state {
+            case .readyToCapture, .momentDetected, .captured: return .green
+            case .composing, .opportunityFound, .compositionLocked, .waitingForMoment: return .yellow
+            case .scanning: break
+            }
+        }
         switch coach.phase {
         case .ready: return .green
         case .needsAdjustment, .notReady: return .yellow
@@ -291,6 +374,7 @@ struct CameraView: View {
         case .local: parts.append("On-device analysis")
         case .none: break
         }
+        if let detail = session?.guidance.analysisDetail, !detail.isEmpty { parts.append(detail) }
         if !coach.remoteNote.isEmpty { parts.append(coach.remoteNote) }
         return parts.joined(separator: " · ")
     }
@@ -336,6 +420,24 @@ struct CameraView: View {
                         }
                     }
                     .padding(.horizontal, 16)
+                }
+                if let session = session, session.opportunities.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(session.opportunities, id: \.id) { opp in
+                                let active = opp.id == session.selectedOpportunityID
+                                Button { model.selectOpportunity(opp.id) } label: {
+                                    Text(opp.visualLabel)
+                                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background(active ? Color.yellow : Color.black.opacity(0.45), in: Capsule())
+                                        .foregroundStyle(active ? Color.black : Color.white)
+                                }
+                                .accessibilityLabel("Select \(opp.label)")
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
                 }
             }
             HStack(spacing: 10) {

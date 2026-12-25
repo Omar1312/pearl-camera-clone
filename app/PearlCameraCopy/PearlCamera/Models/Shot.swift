@@ -1,6 +1,7 @@
 // Models: one Shot = an original photo file + a non-destructive recipe (filter, adjustments, frame).
 import Foundation
 import CoreGraphics
+import PearlCoachCore
 
 struct Adjustments: Codable, Hashable {
     var exposure: Double = 0     // -1…1 → ±2 EV
@@ -36,6 +37,8 @@ struct Shot: Identifiable, Codable, Hashable {
     var frame: FrameStyle = FrameStyle()
     var capture: CaptureInfo = CaptureInfo()
     var coachTip: String? = nil
+    /// v3.0 capture context: selected opportunity, effective mode, scene info and moment state.
+    var coachScene: CaptureSceneSnapshot? = nil
     var originalExt: String = "jpg"   // jpg | png | heic | dng
 }
 

@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
+import math
+
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
+    StrictFloat,
     StrictInt,
     field_validator,
     model_validator,
@@ -46,6 +49,9 @@ MAX_SCENE_SUMMARY = 300
 MAX_MAIN_ISSUE = 240
 MAX_INSTRUCTION_TITLE = 60
 MAX_INSTRUCTION_DESCRIPTION = 240
+MAX_OPPORTUNITIES = 6
+MAX_OPPORTUNITY_FIELD = 160
+MAX_OPPORTUNITY_LABEL = 32
 
 
 class LocalContext(BaseModel):
@@ -118,6 +124,47 @@ class Instruction(BaseModel):
         return value
 
 
+class RemoteOpportunity(BaseModel):
+    """Optional v3.0 multi-opportunity hint. The app reconciles it against local
+    detection — it never creates a boxed local label on its own."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    label: str = Field(max_length=MAX_OPPORTUNITY_LABEL)
+    composition: str = Field(max_length=MAX_OPPORTUNITY_FIELD)
+    camera_position: str = Field(max_length=MAX_OPPORTUNITY_FIELD)
+    moment: str = Field(max_length=MAX_OPPORTUNITY_FIELD)
+    confidence: UnitFloat
+    mode: PhotographyMode | None = None
+    box: list[StrictFloat] | None = None
+
+    @field_validator("label", "composition", "camera_position", "moment", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("label", "composition", "camera_position", "moment")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("box")
+    @classmethod
+    def _box_shape(cls, value: list[StrictFloat] | None) -> list[StrictFloat] | None:
+        if value is None:
+            return value
+        if len(value) != 4:
+            raise ValueError("box must have 4 values")
+        for v in value:
+            if not math.isfinite(v) or v < -0.05 or v > 1.05:
+                raise ValueError("box values must be normalized 0..1")
+        return value
+
+
 class AnalysisResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -129,6 +176,8 @@ class AnalysisResponse(BaseModel):
     instruction: Instruction
     ready_to_capture: StrictBool
     confidence: UnitFloat
+    # Optional v3.0 multi-opportunity hints; absent/null when the model sent none.
+    opportunities: list[RemoteOpportunity] | None = Field(default=None, max_length=MAX_OPPORTUNITIES)
 
     @field_validator("scene_summary")
     @classmethod

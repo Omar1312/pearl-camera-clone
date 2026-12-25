@@ -137,6 +137,50 @@ public enum AnalysisValidationError: Error, Equatable, LocalizedError {
     }
 }
 
+/// A single remote-VLM opportunity hint. Optional and always reconciled against local detection:
+/// remote hints never create a boxed local label on their own.
+public struct RemoteOpportunity: Codable, Equatable {
+    public var label: String
+    public var composition: String
+    public var cameraPosition: String
+    public var moment: String
+    public var confidence: Double
+    public var mode: String?
+    public var box: [Double]?
+
+    public init(label: String, composition: String, cameraPosition: String, moment: String,
+                confidence: Double, mode: String? = nil, box: [Double]? = nil) {
+        self.label = label
+        self.composition = composition
+        self.cameraPosition = cameraPosition
+        self.moment = moment
+        self.confidence = confidence
+        self.mode = mode
+        self.box = box
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case label, composition, moment, confidence, mode, box
+        case cameraPosition = "camera_position"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard c.contains(.label) else { throw AnalysisValidationError.missingField("opportunities.label") }
+        guard c.contains(.composition) else { throw AnalysisValidationError.missingField("opportunities.composition") }
+        guard c.contains(.cameraPosition) else { throw AnalysisValidationError.missingField("opportunities.camera_position") }
+        guard c.contains(.moment) else { throw AnalysisValidationError.missingField("opportunities.moment") }
+        guard c.contains(.confidence) else { throw AnalysisValidationError.missingField("opportunities.confidence") }
+        self.label = try c.decode(String.self, forKey: .label)
+        self.composition = try c.decode(String.self, forKey: .composition)
+        self.cameraPosition = try c.decode(String.self, forKey: .cameraPosition)
+        self.moment = try c.decode(String.self, forKey: .moment)
+        self.confidence = try c.decode(Double.self, forKey: .confidence)
+        self.mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        self.box = try c.decodeIfPresent([Double].self, forKey: .box)
+    }
+}
+
 public struct CoachAnalysis: Codable, Equatable {
     public var sceneSummary: String
     public var subject: SubjectAssessment
@@ -146,9 +190,12 @@ public struct CoachAnalysis: Codable, Equatable {
     public var instruction: CoachInstruction
     public var readyToCapture: Bool
     public var confidence: Double
+    /// Optional v3.0 multi-opportunity hints; nil when the backend did not send them.
+    public var opportunities: [RemoteOpportunity]?
 
     public init(sceneSummary: String, subject: SubjectAssessment, scores: ScoreSet, verdict: CoachVerdict,
-                mainIssue: String, instruction: CoachInstruction, readyToCapture: Bool, confidence: Double) {
+                mainIssue: String, instruction: CoachInstruction, readyToCapture: Bool, confidence: Double,
+                opportunities: [RemoteOpportunity]? = nil) {
         self.sceneSummary = sceneSummary
         self.subject = subject
         self.scores = scores
@@ -157,6 +204,7 @@ public struct CoachAnalysis: Codable, Equatable {
         self.instruction = instruction
         self.readyToCapture = readyToCapture
         self.confidence = confidence
+        self.opportunities = opportunities
     }
 
     enum CodingKeys: String, CodingKey {
@@ -166,6 +214,7 @@ public struct CoachAnalysis: Codable, Equatable {
         case instruction
         case readyToCapture = "ready_to_capture"
         case confidence
+        case opportunities
     }
 
     public init(from decoder: Decoder) throws {
@@ -192,6 +241,15 @@ public struct CoachAnalysis: Codable, Equatable {
         self.instruction = try require(.instruction, "instruction", CoachInstruction.self)
         self.readyToCapture = try require(.readyToCapture, "ready_to_capture", Bool.self)
         self.confidence = try require(.confidence, "confidence", Double.self)
+        if c.contains(.opportunities) {
+            if (try? c.decodeNil(forKey: .opportunities)) == true {
+                self.opportunities = nil
+            } else {
+                self.opportunities = try c.decode([RemoteOpportunity].self, forKey: .opportunities)
+            }
+        } else {
+            self.opportunities = nil
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -204,6 +262,9 @@ public struct CoachAnalysis: Codable, Equatable {
         try c.encode(instruction, forKey: .instruction)
         try c.encode(readyToCapture, forKey: .readyToCapture)
         try c.encode(confidence, forKey: .confidence)
+        if let opportunities {
+            try c.encode(opportunities, forKey: .opportunities)
+        }
     }
 
     /// Decode + validate. Never returns an untrusted, out-of-range analysis.
@@ -275,6 +336,9 @@ public enum CoachAnalysisValidator {
     public static let maxMainIssue = 240
     public static let maxInstructionTitle = 60
     public static let maxInstructionDescription = 240
+    public static let maxOpportunities = 6
+    public static let maxOpportunityField = 160
+    public static let maxOpportunityLabel = 32
 
     public static func validate(_ a: CoachAnalysis) throws {
         let summary = a.sceneSummary.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -315,6 +379,39 @@ public enum CoachAnalysisValidator {
         let ready = a.verdict == .ready
         if a.readyToCapture != ready {
             throw AnalysisValidationError.inconsistent("ready_to_capture must be \(ready) for verdict \(a.verdict.rawValue)")
+        }
+
+        if let opportunities = a.opportunities {
+            if opportunities.count > maxOpportunities {
+                throw AnalysisValidationError.inconsistent("too many opportunities (\(opportunities.count))")
+            }
+            for (idx, opp) in opportunities.enumerated() {
+                let label = opp.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if label.isEmpty { throw AnalysisValidationError.emptyField("opportunities[\(idx)].label") }
+                if label.count > maxOpportunityLabel { throw AnalysisValidationError.tooLong("opportunities[\(idx)].label", maxOpportunityLabel) }
+                let fields: [(String, String)] = [
+                    ("composition", opp.composition),
+                    ("camera_position", opp.cameraPosition),
+                    ("moment", opp.moment),
+                ]
+                for (name, value) in fields {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { throw AnalysisValidationError.emptyField("opportunities[\(idx)].\(name)") }
+                    if trimmed.count > maxOpportunityField { throw AnalysisValidationError.tooLong("opportunities[\(idx)].\(name)", maxOpportunityField) }
+                }
+                if !(0.0...1.0).contains(opp.confidence) {
+                    throw AnalysisValidationError.confidenceOutOfRange("opportunities[\(idx)].confidence", opp.confidence)
+                }
+                if let mode = opp.mode, PhotographyMode(rawValue: mode) == nil {
+                    throw AnalysisValidationError.inconsistent("opportunities[\(idx)].mode unknown: \(mode)")
+                }
+                if let box = opp.box {
+                    if box.count != 4 { throw AnalysisValidationError.invalidType("opportunities[\(idx)].box") }
+                    for v in box where !(v.isFinite) || v < -0.05 || v > 1.05 {
+                        throw AnalysisValidationError.inconsistent("opportunities[\(idx)].box out of range")
+                    }
+                }
+            }
         }
     }
 }
